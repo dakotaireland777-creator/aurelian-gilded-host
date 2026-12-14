@@ -342,30 +342,9 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
   maw: { kind: "maw", name: "Mawcolossus", hp: 980, speed: 2.15, damage: 22, radius: 3.2, score: 480, xp: 40, boss: true },
 };
 
-export const ARENA_R = 40;
+export const ARENA_R = 30;
+/** Filled by the nave each run. Columns, crates and large rocks block movement and shots. */
 export const PILLARS: { x: number; z: number; r: number }[] = [];
-for (let i = 0; i < 8; i++) {
-  const a = (i / 8) * Math.PI * 2 + 0.2;
-  PILLARS.push({ x: Math.cos(a) * 16.5, z: Math.sin(a) * 16.5, r: 1.15 });
-}
-for (let i = 0; i < 4; i++) {
-  const a = (i / 4) * Math.PI * 2;
-  PILLARS.push({ x: Math.cos(a) * 7.2, z: Math.sin(a) * 7.2, r: 0.9 });
-}
-
-/** Powder casks in the nave. Shot or cut, they burst. */
-export const BARRELS: { x: number; z: number; r: number }[] = [
-  { x: 3.5, z: 5.4, r: 0.52 },
-  { x: -3.7, z: 4.5, r: 0.52 },
-  { x: 4.3, z: -4.6, r: 0.52 },
-  { x: -3.1, z: -5.1, r: 0.52 },
-  { x: 9.4, z: 12.2, r: 0.58 },
-  { x: -9.1, z: 11.2, r: 0.58 },
-  { x: 10.4, z: -12.6, r: 0.58 },
-  { x: -11.2, z: -10.2, r: 0.58 },
-  { x: 14.2, z: 2.4, r: 0.55 },
-  { x: -14.6, z: -1.6, r: 0.55 },
-];
 
 export const WAVE_NAMES = [
   "The First Stirring",

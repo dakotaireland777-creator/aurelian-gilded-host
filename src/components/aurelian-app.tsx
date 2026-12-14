@@ -198,7 +198,7 @@ export function AurelianApp() {
 
   return (
     <main className="relative h-dvh w-full overflow-hidden bg-bg text-fg">
-      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" aria-label="Battle plaza" />
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" aria-label="Cathedral nave" />
       <div className={`pointer-events-none absolute inset-0 ${hud.lowHp && phase === "play" ? "vignette-hurt" : "vignette"}`} />
 
       {error ? (
@@ -632,7 +632,7 @@ function CreditsPanel({ lines, onClose }: { lines: CreditLine[]; onClose: () => 
             Close
           </button>
         </div>
-        <p className="mt-2 text-sm text-muted">Models by Quaternius. Particles by Kenney. Loaded from the project if the original host blocks the browser.</p>
+        <p className="mt-2 text-sm text-muted">Marines and props by Quaternius. Stone, night sky, and the powder casks by Poly Haven. Particles by Kenney. Loaded from the project if the original host blocks the browser.</p>
         <CreditsList lines={lines} />
       </div>
     </div>

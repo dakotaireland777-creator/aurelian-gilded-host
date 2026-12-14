@@ -1,21 +1,20 @@
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
-import { Vector3, Matrix, Quaternion } from "@babylonjs/core/Maths/math.vector";
+import { Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
-import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
-import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { HighlightLayer } from "@babylonjs/core/Layers/highlightLayer";
 import { Ray } from "@babylonjs/core/Culling/ray";
-import { ARENA_R, BARRELS, PILLARS, colorById, type CardOffer, type ClassId, type ColorId } from "./content";
+import { colorById, type CardOffer, type ClassId, type ColorId } from "./content";
 import { Sim, type HudSnap, type InputFrame } from "./sim";
 import { Atmosphere } from "./atmosphere";
+import { Nave, lowGpu } from "./nave";
 import { Roster, type CreditLine } from "./cast";
 
 export interface DeathReport {
@@ -58,12 +57,6 @@ const MOVE_KEYS = new Set([
 function hexColor(hex: string): Color3 {
   const n = Number.parseInt(hex.slice(1), 16);
   return new Color3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
-}
-
-function freeze(mesh: Mesh): void {
-  mesh.computeWorldMatrix(true);
-  mesh.freezeWorldMatrix();
-  mesh.isPickable = false;
 }
 
 function makeMat(name: string, scene: Scene, hex: string, emit = 0): StandardMaterial {
@@ -111,6 +104,7 @@ export class AurelianHost {
   private readonly cb: HostCallbacks;
   private readonly atmo: Atmosphere;
   private readonly roster: Roster;
+  private readonly nave: Nave;
   private readonly highlight: HighlightLayer;
   private highlighted: Mesh[] = [];
 
@@ -164,7 +158,6 @@ export class AurelianHost {
   private gemMeshes: Mesh[] = [];
   private shockMeshes: Mesh[] = [];
   private booms: Boom[] = [];
-  private barrelMeshes: InstancedMesh[] = [];
 
   private readonly onKeyDown: (e: KeyboardEvent) => void;
   private readonly onKeyUp: (e: KeyboardEvent) => void;
@@ -187,15 +180,16 @@ export class AurelianHost {
     });
     if (window.innerWidth < 760 && window.devicePixelRatio > 1.5) this.engine.setHardwareScalingLevel(1.25);
     this.scene = new Scene(this.engine);
-    this.scene.clearColor = new Color4(0.015, 0.02, 0.04, 1);
+    if (lowGpu(this.scene)) this.engine.disableUniformBuffers = true;
+    this.scene.clearColor = new Color4(0.043, 0.039, 0.063, 1);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogDensity = 0.011;
-    this.scene.fogColor = new Color3(0.03, 0.04, 0.07);
+    this.scene.fogDensity = 0.012;
+    this.scene.fogColor = Color3.FromHexString("#0b0a10");
     this.scene.skipPointerMovePicking = true;
     this.camera = new ArcRotateCamera("cam", Math.PI / 2, (35 * Math.PI) / 180, 19, Vector3.Zero(), this.scene);
     this.camera.fov = 0.8;
     this.camera.minZ = 0.15;
-    this.camera.maxZ = 130;
+    this.camera.maxZ = 640;
     this.camera.lowerBetaLimit = (35 * Math.PI) / 180;
     this.camera.upperBetaLimit = (35 * Math.PI) / 180;
     this.camera.lowerAlphaLimit = Math.PI / 2;
@@ -208,7 +202,7 @@ export class AurelianHost {
     void Ray;
 
     const hemi = new HemisphericLight("hemi", new Vector3(0, 1, 0.15), this.scene);
-    hemi.intensity = 0.42;
+    hemi.intensity = 0.38;
     hemi.diffuse = new Color3(0.55, 0.64, 0.82);
     hemi.groundColor = new Color3(0.04, 0.035, 0.05);
     const moon = new DirectionalLight("moon", new Vector3(-0.35, -1, 0.15), this.scene);
@@ -216,18 +210,14 @@ export class AurelianHost {
     moon.diffuse = new Color3(0.62, 0.74, 1);
 
     this.atmo = new Atmosphere(this.scene, this.camera);
-    this.roster = new Roster(this.scene, () => {
-      this.refreshHighlight();
-      this.roster.markTextureFailures(this.atmo.failures);
-      this.cb.onCredits?.(this.roster.creditLines());
-    });
+    this.roster = new Roster(this.scene, () => this.publishCredits());
+    this.nave = new Nave(this.scene, () => this.publishCredits());
     this.highlight = new HighlightLayer("playerglow", this.scene);
     this.highlight.blurHorizontalSize = 0.6;
     this.highlight.blurVerticalSize = 0.6;
     this.highlight.outerGlow = true;
     this.highlight.innerGlow = true;
 
-    this.buildPlaza();
     this.buildProps();
     this.buildPools();
     this.refreshHighlight();
@@ -301,7 +291,7 @@ export class AurelianHost {
       deploy: () => this.deploy("bulwark", "aureate", []),
       choose: (i) => this.choose(i),
       ready: () => this.roster.isReady(),
-      credits: () => this.roster.creditLines(),
+      credits: () => this.credits(),
     };
 
     this.engine.runRenderLoop(() => {
@@ -343,7 +333,10 @@ export class AurelianHost {
     this.zoom = 19;
     this.showClass(classId);
     this.applyColor(color);
+    const seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    this.nave.reshuffle(seed || 1);
     this.sim.start(classId, purchased);
+    this.sim.setBarrels(this.nave.barrels());
     this.focusX = 0;
     this.focusZ = 0;
     this.playHymn(hymnUrl);
@@ -379,6 +372,7 @@ export class AurelianHost {
     if (window.__controlsTest) delete window.__controlsTest;
     if (window.__aurelian) delete window.__aurelian;
     this.hymn?.pause();
+    this.nave.dispose();
     this.atmo.dispose();
     this.roster.dispose();
     this.engine.stopRenderLoop();
@@ -391,7 +385,13 @@ export class AurelianHost {
   }
 
   credits(): CreditLine[] {
-    return this.roster.creditLines();
+    this.roster.markTextureFailures(this.atmo.failures);
+    return [...this.roster.creditLines(), ...this.nave.lines(), ...this.atmo.lines()];
+  }
+
+  private publishCredits(): void {
+    this.refreshHighlight();
+    this.cb.onCredits?.(this.credits());
   }
 
   private refreshHighlight(): void {
@@ -519,6 +519,7 @@ export class AurelianHost {
     for (const h of this.sim.hits) this.atmo.splatter(h.x, h.z, false);
     for (const d of this.sim.deaths) {
       this.atmo.splatter(d.x, d.z, true);
+      this.atmo.pool(d.x, d.z);
       this.roster.noteDeath(d);
     }
     if (this.sim.muzzleT > 0.02) {
@@ -596,8 +597,19 @@ export class AurelianHost {
       if (b.life <= 0) b.mesh.setEnabled(false);
     }
     this.shakeAmp = Math.max(0, this.shakeAmp - dt * 1.8);
-    for (let i = 0; i < this.barrelMeshes.length; i++) {
-      this.barrelMeshes[i]!.setEnabled((this.sim.barrelHp[i] ?? 0) > 0);
+    this.nave.syncBarrels(this.sim.barrelHp);
+    this.nave.update(dt);
+    if (this.sim.running) {
+      this.atmo.feet(this.sim.x, this.sim.z);
+      let near = 0;
+      for (const e of this.sim.enemies) {
+        if (!e.alive) continue;
+        const dx = e.x - this.sim.x;
+        const dz = e.z - this.sim.z;
+        if (dx * dx + dz * dz > 16 * 16) continue;
+        this.atmo.feet(e.x, e.z);
+        if (++near > 8) break;
+      }
     }
     this.atmo.update(dt);
   }
@@ -656,159 +668,6 @@ export class AurelianHost {
     this.glow.diffuseColor = glow;
     this.glow.emissiveColor = glow.scale(0.85);
     this.roster.setTint(c.plate, c.trim);
-  }
-
-  private buildPlaza(): void {
-    const tex = new DynamicTexture("nave", { width: 1024, height: 1024 }, this.scene, false);
-    const ctx = tex.getContext() as CanvasRenderingContext2D;
-    ctx.fillStyle = "#2a303c";
-    ctx.fillRect(0, 0, 1024, 1024);
-    for (let y = 0; y < 1024; y += 48) {
-      for (let x = 0; x < 1024; x += 48) {
-        const alt = ((x / 48) ^ (y / 48)) & 1;
-        ctx.fillStyle = alt ? "#343b4a" : "#242933";
-        ctx.fillRect(x + 1, y + 1, 46, 46);
-      }
-    }
-    ctx.fillStyle = "#1c212b";
-    ctx.fillRect(470, 0, 84, 1024);
-    ctx.fillRect(0, 470, 1024, 84);
-    ctx.strokeStyle = "#b8923e";
-    ctx.lineWidth = 6;
-    ctx.strokeRect(478, 8, 68, 1008);
-    ctx.strokeRect(8, 478, 1008, 68);
-    ctx.strokeStyle = "#6e5a32";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(512, 512, 90, 0, Math.PI * 2);
-    ctx.stroke();
-    tex.update(false);
-    const groundMat = new StandardMaterial("ground", this.scene);
-    groundMat.diffuseTexture = tex;
-    groundMat.specularColor = new Color3(0.04, 0.04, 0.05);
-    groundMat.emissiveColor = new Color3(0.05, 0.055, 0.07);
-    const ground = MeshBuilder.CreateGround("ground", { width: 96, height: 96 }, this.scene);
-    ground.material = groundMat;
-    freeze(ground);
-    groundMat.freeze();
-
-    const stone = makeMat("stone", this.scene, "#3c4250", 0.05);
-    const dark = makeMat("ashlar", this.scene, "#2c313c", 0.04);
-    const gold = this.goldTrim();
-    const blocks: number[] = [];
-    const put = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0) => {
-      const m = Matrix.Compose(new Vector3(sx, sy, sz), Quaternion.RotationYawPitchRoll(yaw, 0, 0), new Vector3(x, y, z));
-      m.copyToArray(blocks, blocks.length);
-    };
-    const wallRun = (x: number, z0: number, z1: number, yaw: number) => {
-      const steps = 14;
-      for (let i = 0; i < steps; i++) {
-        const t = i / (steps - 1);
-        const z = z0 + (z1 - z0) * t;
-        if (Math.abs(z) < 2.4) continue;
-        const broken = i % 5 === 4;
-        const h = broken ? 3.2 : 6.4;
-        put(x, h * 0.5, z, 1.35, h, 2.7, yaw);
-        if (!broken) put(x, h + 0.35, z, 1.7, 0.45, 3.05, yaw);
-      }
-    };
-    wallRun(13.2, -20, 20, 0);
-    wallRun(-13.2, -20, 20, 0);
-    for (let i = 0; i < 9; i++) {
-      const x = -11 + i * 2.75;
-      if (Math.abs(x) < 2.6) continue;
-      const h = i % 4 === 0 ? 3.4 : 5.6;
-      put(x, h * 0.5, 21.5, 2.5, h, 1.3, 0);
-      put(x, h * 0.5, -21.5, 2.5, h, 1.3, 0);
-    }
-    for (let i = 0; i < 28; i++) {
-      const a = (i / 28) * Math.PI * 2;
-      if (i % 6 === 0) continue;
-      const h = 4.2 + (i % 3) * 1.3;
-      put(Math.sin(a) * (ARENA_R + 0.6), h * 0.5, Math.cos(a) * (ARENA_R + 0.6), 7.2, h, 1.5, a);
-    }
-    let seed = 11;
-    const rnd = () => {
-      seed = (seed * 16807) % 2147483647;
-      return (seed % 1000) / 1000;
-    };
-    for (let i = 0; i < 26; i++) {
-      const x = (rnd() - 0.5) * 36;
-      const z = (rnd() - 0.5) * 40;
-      if (Math.hypot(x, z) < 4.5) continue;
-      const s = 0.45 + rnd() * 0.7;
-      put(x, s * 0.35, z, s * (0.8 + rnd()), s * 0.55, s * (0.7 + rnd()), rnd() * 1.2);
-    }
-    const ashlar = MeshBuilder.CreateBox("ashlar", { size: 1 }, this.scene);
-    ashlar.material = dark;
-    ashlar.isPickable = false;
-    ashlar.alwaysSelectAsActiveMesh = true;
-    const buf = new Float32Array(blocks);
-    ashlar.thinInstanceSetBuffer("matrix", buf, 16, false);
-    ashlar.thinInstanceCount = blocks.length / 16;
-
-    const cols: number[] = [];
-    const putC = (x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
-      const m = Matrix.Compose(new Vector3(sx, sy, sz), Quaternion.Identity(), new Vector3(x, y, z));
-      m.copyToArray(cols, cols.length);
-    };
-    for (const p of PILLARS) {
-      const d = p.r * 2;
-      putC(p.x, 3.6, p.z, d, 7.2, d);
-      put(p.x, 7.35, p.z, d * 1.35, 0.42, d * 1.35, 0);
-      put(p.x, 0.28, p.z, d * 1.45, 0.5, d * 1.45, 0);
-    }
-    const col = MeshBuilder.CreateCylinder("pier", { height: 1, diameter: 1, tessellation: 8 }, this.scene);
-    col.material = stone;
-    col.isPickable = false;
-    col.alwaysSelectAsActiveMesh = true;
-    const cbuf = new Float32Array(cols);
-    col.thinInstanceSetBuffer("matrix", cbuf, 16, false);
-    col.thinInstanceCount = cols.length / 16;
-
-    const shaftMat = new StandardMaterial("shaft", this.scene);
-    shaftMat.emissiveColor = new Color3(0.62, 0.74, 0.95);
-    shaftMat.diffuseColor = Color3.Black();
-    shaftMat.specularColor = Color3.Black();
-    shaftMat.alpha = 0.1;
-    shaftMat.disableLighting = true;
-    shaftMat.backFaceCulling = false;
-    for (const z of [-8, 0, 8]) {
-      for (const side of [-1, 1]) {
-        const shaft = MeshBuilder.CreatePlane("shaft", { size: 1 }, this.scene);
-        shaft.material = shaftMat;
-        shaft.scaling.set(4.2, 16, 1);
-        shaft.position.set(side * 10.5, 7.2, z);
-        shaft.rotation.z = side * -0.62;
-        shaft.isPickable = false;
-      }
-    }
-
-    const wood = makeMat("wood", this.scene, "#6b4a2c", 0.03);
-    const hoop = makeMat("hoop", this.scene, "#c6a15a", 0.35);
-    const src = MeshBuilder.CreateCylinder("cask", { height: 0.95, diameterTop: 0.62, diameterBottom: 0.7, tessellation: 8 }, this.scene);
-    src.material = wood;
-    src.isVisible = false;
-    src.position.y = -40;
-    src.isPickable = false;
-    for (const b of BARRELS) {
-      const mesh = src.createInstance("cask");
-      mesh.position.set(b.x, 0.48, b.z);
-      mesh.isPickable = false;
-      const band = MeshBuilder.CreateTorus("band", { diameter: 0.72, thickness: 0.045, tessellation: 10 }, this.scene);
-      band.parent = mesh;
-      band.position.y = 0.12;
-      band.material = hoop;
-      band.isPickable = false;
-      this.barrelMeshes.push(mesh);
-    }
-    void gold;
-    void stone;
-  }
-
-  private goldTrim(): StandardMaterial {
-    if (!this.trim) this.trim = makeMat("trim", this.scene, "#1e4f86", 0.15);
-    return this.trim;
   }
 
   private buildProps(): void {

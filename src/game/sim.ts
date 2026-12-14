@@ -1,6 +1,5 @@
 import {
   ARENA_R,
-  BARRELS,
   BOONS,
   ENEMIES,
   MAX_WEAPONS,
@@ -175,7 +174,14 @@ function len(x: number, z: number): number {
   return Math.hypot(x, z);
 }
 
-const barrelLive = BARRELS.map(() => true);
+interface BarrelSpot {
+  x: number;
+  z: number;
+  r: number;
+}
+
+const barrelSpots: BarrelSpot[] = [];
+const barrelLive: boolean[] = [];
 
 function pushOut(x: number, z: number, r: number): { x: number; z: number } {
   const circles: { x: number; z: number; r: number }[] = PILLARS;
@@ -193,9 +199,9 @@ function pushOut(x: number, z: number, r: number): { x: number; z: number } {
       x += min;
     }
   }
-  for (let i = 0; i < BARRELS.length; i++) {
+  for (let i = 0; i < barrelSpots.length; i++) {
     if (!barrelLive[i]) continue;
-    const p = BARRELS[i]!;
+    const p = barrelSpots[i]!;
     const dx = x - p.x;
     const dz = z - p.z;
     const d = Math.hypot(dx, dz);
@@ -314,7 +320,7 @@ export class Sim {
 
   deaths: DeathEvt[] = [];
   hits: HitEvt[] = [];
-  barrelHp: number[] = BARRELS.map(() => 22);
+  barrelHp: number[] = [];
   booms: BoomEvt[] = [];
   shake = 0;
 
@@ -428,7 +434,7 @@ export class Sim {
     this.spawnQ = [];
     this.calmT = 0;
     this.boons = {};
-    for (let i = 0; i < BARRELS.length; i++) {
+    for (let i = 0; i < barrelSpots.length; i++) {
       this.barrelHp[i] = 22;
       barrelLive[i] = true;
     }
@@ -924,9 +930,9 @@ export class Sim {
         this.boom(e.x, e.z, 1.7 * this.area, dmg * 0.45, true);
       }
     }
-    for (let i = 0; i < BARRELS.length; i++) {
+    for (let i = 0; i < barrelSpots.length; i++) {
       if (this.barrelHp[i]! <= 0) continue;
-      const br = BARRELS[i]!;
+      const br = barrelSpots[i]!;
       const dx = br.x - this.x;
       const dz = br.z - this.z;
       const d = Math.hypot(dx, dz);
@@ -1256,17 +1262,28 @@ export class Sim {
     g.v = Math.max(2, v);
   }
 
+  setBarrels(spots: BarrelSpot[]): void {
+    barrelSpots.length = 0;
+    barrelLive.length = 0;
+    this.barrelHp = [];
+    for (const s of spots) {
+      barrelSpots.push({ x: s.x, z: s.z, r: s.r });
+      barrelLive.push(true);
+      this.barrelHp.push(22);
+    }
+  }
+
   private crackBarrel(i: number, dmg: number): void {
-    if (this.barrelHp[i]! <= 0) return;
+    if ((this.barrelHp[i] ?? 0) <= 0) return;
     this.barrelHp[i] = Math.max(0, this.barrelHp[i]! - dmg);
     if (this.barrelHp[i]! > 0) return;
     barrelLive[i] = false;
-    const b = BARRELS[i]!;
+    const b = barrelSpots[i]!;
     this.boom(b.x, b.z, 2.6, 26 * this.dmgMul, true);
     this.shake = Math.max(this.shake, 0.22);
-    for (let j = 0; j < BARRELS.length; j++) {
-      if (j === i || this.barrelHp[j]! <= 0) continue;
-      const o = BARRELS[j]!;
+    for (let j = 0; j < barrelSpots.length; j++) {
+      if (j === i || (this.barrelHp[j] ?? 0) <= 0) continue;
+      const o = barrelSpots[j]!;
       if (Math.hypot(o.x - b.x, o.z - b.z) < 2.8) this.crackBarrel(j, 40);
     }
   }
@@ -1581,9 +1598,9 @@ export class Sim {
       }
       if (playerOwned) {
         let broke = false;
-        for (let i = 0; i < BARRELS.length; i++) {
-          if (this.barrelHp[i]! <= 0) continue;
-          const br = BARRELS[i]!;
+        for (let i = 0; i < barrelSpots.length; i++) {
+          if ((this.barrelHp[i] ?? 0) <= 0) continue;
+          const br = barrelSpots[i]!;
           if (Math.hypot(b.x - br.x, b.z - br.z) >= br.r + b.r) continue;
           this.crackBarrel(i, b.dmg);
           if (b.explode > 0) this.boom(b.x, b.z, b.explode, b.dmg * 0.45, true);

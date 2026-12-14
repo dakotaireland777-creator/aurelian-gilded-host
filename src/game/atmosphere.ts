@@ -11,9 +11,12 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Material } from "@babylonjs/core/Materials/material";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
+import { HDRCubeTexture } from "@babylonjs/core/Materials/Textures/hdrCubeTexture";
+import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { ParticleSystem } from "@babylonjs/core/Particles/particleSystem";
+import type { CreditLine } from "./cast";
 
 const FX = "/assets/fx/";
 
@@ -72,6 +75,7 @@ function installEnv(scene: Scene): void {
 
 interface Stamp {
   tex: 0 | 1;
+  kind: "blood" | "pool" | "foot";
   x: number;
   z: number;
   rot: number;
@@ -79,6 +83,8 @@ interface Stamp {
   sz: number;
   a: number;
   dying: boolean;
+  grow: number;
+  target: number;
 }
 
 interface Gib {
@@ -88,10 +94,13 @@ interface Gib {
   vz: number;
   life: number;
   spin: number;
+  settled: boolean;
+  age: number;
 }
 
 export class Atmosphere {
   readonly failures: string[] = [];
+  private readonly scene: Scene;
   private readonly pipeline: DefaultRenderingPipeline;
   private readonly rim: SpotLight;
   private readonly flashLight: PointLight;
@@ -99,6 +108,8 @@ export class Atmosphere {
   private readonly embers: ParticleSystem;
   private readonly flames: ParticleSystem;
   private readonly ash: ParticleSystem;
+  private readonly mist: ParticleSystem;
+  private readonly upEmbers: ParticleSystem;
   private readonly bloodA: ParticleSystem;
   private readonly bloodB: ParticleSystem;
   private readonly bloodSmoke: ParticleSystem;
@@ -112,8 +123,11 @@ export class Atmosphere {
   private readonly muzzleA: Texture;
   private readonly muzzleB: Texture;
   private readonly tmp = new Vector3();
+  private readonly skyLines: CreditLine[] = [];
+  private readonly footMem: { x: number; z: number }[] = [];
 
   constructor(scene: Scene, camera: Camera) {
+    this.scene = scene;
     installEnv(scene);
     const fail = (url: string) => {
       if (!this.failures.includes(url)) this.failures.push(url);
@@ -178,6 +192,25 @@ export class Atmosphere {
     this.ash = this.drift(scene, "ash", smoke, 140, 16, false, new Color4(0.35, 0.28, 0.24, 0.28), new Color4(0.15, 0.12, 0.1, 0.05), 0.45, 1.3, 0.15, 0.7);
     this.ash.gravity = new Vector3(0, 0.15, 0);
 
+    const smoke8 = tex(scene, "smoke_08.png", (url) => this.markSky(url, "smoke_08"));
+    const spark5 = tex(scene, "spark_05.png", (url) => this.markSky(url, "spark_05"));
+    this.mist = this.drift(scene, "mist", smoke8, 80, 10, false, new Color4(0.45, 0.42, 0.4, 0.22), new Color4(0.2, 0.18, 0.18, 0.05), 1.4, 3.2, 3.5, 6.5);
+    this.mist.minEmitBox = new Vector3(-32, 0.05, -32);
+    this.mist.maxEmitBox = new Vector3(32, 0.45, 32);
+    this.mist.gravity = new Vector3(0, 0.02, 0);
+    this.mist.direction1 = new Vector3(-0.35, 0.02, -0.35);
+    this.mist.direction2 = new Vector3(0.35, 0.12, 0.35);
+    this.upEmbers = this.drift(scene, "upEmbers", spark5, 160, 22, true, new Color4(1, 0.48, 0.1, 0.85), new Color4(1, 0.22, 0.04, 0.55), 0.05, 0.16, 1.2, 2.8);
+    this.upEmbers.gravity = new Vector3(0, 0.85, 0);
+    this.upEmbers.minEmitBox = new Vector3(-28, 0.2, -28);
+    this.upEmbers.maxEmitBox = new Vector3(28, 2.2, 28);
+
+    const kp = "https://raw.githubusercontent.com/Calinou/kenney-particle-pack/master/addons/kenney_particle_pack/";
+    this.skyLines.push(
+      { name: "smoke_08", author: "Kenney", license: "CC0", url: kp + "smoke_08.png", failed: false },
+      { name: "spark_05", author: "Kenney", license: "CC0", url: kp + "spark_05.png", failed: false },
+    );
+
     const dirtA = tex(scene, "dirt_01.png", fail);
     const dirtB = tex(scene, "dirt_02.png", fail);
     const bloodSmoke = tex(scene, "smoke_01.png", fail);
@@ -200,13 +233,14 @@ export class Atmosphere {
       mesh.material = gibMat;
       mesh.isPickable = false;
       mesh.setEnabled(false);
-      this.gibs.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, spin: 0 });
+      this.gibs.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, spin: 0, settled: false, age: 0 });
     }
 
     const scorchA = tex(scene, "scorch_01.png", fail);
     const scorchB = tex(scene, "scorch_02.png", fail);
     this.decalA = this.decalMesh(scene, "decalA", scorchA);
     this.decalB = this.decalMesh(scene, "decalB", scorchB);
+    void this.loadSky();
   }
 
   follow(x: number, z: number): void {
@@ -239,11 +273,13 @@ export class Atmosphere {
     this.bloodSmoke.manualEmitCount = big ? 8 : 2;
     const gibs = big ? 8 : 3;
     for (let i = 0; i < gibs; i++) {
-      const g = this.gibs.find((gib) => gib.life <= 0);
+      const g = this.takeGib();
       if (!g) break;
       const ang = Math.random() * Math.PI * 2;
       const sp = 2.2 + Math.random() * (big ? 6.5 : 3.5);
-      g.life = 0.7 + Math.random() * 0.55;
+      g.life = 1;
+      g.settled = false;
+      g.age = 0;
       g.vx = Math.cos(ang) * sp;
       g.vz = Math.sin(ang) * sp;
       g.vy = 2.8 + Math.random() * (big ? 5.5 : 3.2);
@@ -253,6 +289,53 @@ export class Atmosphere {
       g.mesh.setEnabled(true);
     }
     this.addStamp(x, z, big);
+  }
+
+  pool(x: number, z: number): void {
+    this.evict();
+    const target = 1.15 + Math.random() * 0.7;
+    this.stamps.push({
+      tex: Math.random() > 0.45 ? 1 : 0,
+      kind: "pool",
+      x,
+      z,
+      rot: Math.random() * Math.PI * 2,
+      sx: target * 0.2,
+      sz: target * 0.2,
+      a: 0.9,
+      dying: false,
+      grow: 0,
+      target,
+    });
+    this.decalDirty = true;
+  }
+
+  feet(x: number, z: number): void {
+    if (!this.onBlood(x, z)) return;
+    for (const p of this.footMem) {
+      if ((p.x - x) * (p.x - x) + (p.z - z) * (p.z - z) < 0.28) return;
+    }
+    this.footMem.push({ x, z });
+    if (this.footMem.length > 28) this.footMem.shift();
+    this.evict();
+    this.stamps.push({
+      tex: 0,
+      kind: "foot",
+      x: x + (Math.random() - 0.5) * 0.12,
+      z: z + (Math.random() - 0.5) * 0.12,
+      rot: Math.random() * Math.PI * 2,
+      sx: 0.28,
+      sz: 0.16,
+      a: 0.62,
+      dying: true,
+      grow: 0,
+      target: 0.28,
+    });
+    this.decalDirty = true;
+  }
+
+  lines(): CreditLine[] {
+    return this.skyLines.map((c) => ({ ...c }));
   }
 
   update(dt: number): void {
@@ -265,23 +348,39 @@ export class Atmosphere {
       }
     }
     for (const g of this.gibs) {
-      if (g.life <= 0) continue;
-      g.life -= dt;
+      if (!g.mesh.isEnabled()) continue;
+      if (g.settled) {
+        g.age += dt;
+        continue;
+      }
       g.vy -= 16 * dt;
       g.mesh.position.x += g.vx * dt;
-      g.mesh.position.y = Math.max(0.06, g.mesh.position.y + g.vy * dt);
+      g.mesh.position.y += g.vy * dt;
       g.mesh.position.z += g.vz * dt;
-      if (g.mesh.position.y <= 0.06) g.vy *= -0.22;
       g.mesh.rotation.x += g.spin * dt;
       g.mesh.rotation.y += g.spin * 0.6 * dt;
-      if (g.life <= 0) g.mesh.setEnabled(false);
+      if (g.mesh.position.y <= 0.07) {
+        g.mesh.position.y = 0.07;
+        g.vx = 0;
+        g.vy = 0;
+        g.vz = 0;
+        g.settled = true;
+        g.age = 0;
+      }
     }
     let fading = false;
     for (let i = this.stamps.length - 1; i >= 0; i--) {
       const s = this.stamps[i]!;
+      if (s.kind === "pool" && s.grow < 2) {
+        s.grow += dt;
+        const k = Math.min(1, s.grow / 2);
+        s.sx = s.target * (0.22 + 0.78 * k);
+        s.sz = s.sx * 0.92;
+        fading = true;
+      }
       if (!s.dying) continue;
       fading = true;
-      s.a -= dt * 1.4;
+      s.a -= dt * (s.kind === "foot" ? 0.062 : 0.2);
       if (s.a <= 0) this.stamps.splice(i, 1);
     }
     if (fading) this.decalDirty = true;
@@ -299,24 +398,145 @@ export class Atmosphere {
     this.bloodA.dispose();
     this.bloodB.dispose();
     this.bloodSmoke.dispose();
+    this.mist.dispose();
+    this.upEmbers.dispose();
   }
 
   private addStamp(x: number, z: number, big: boolean): void {
-    if (this.stamps.length >= 300) {
-      const oldest = this.stamps.find((s) => !s.dying) ?? this.stamps[0];
-      if (oldest) oldest.dying = true;
-    }
+    this.evict();
+    const target = (big ? 1.7 : 0.85) * (0.75 + Math.random() * 0.7);
     this.stamps.push({
       tex: Math.random() > 0.5 ? 1 : 0,
+      kind: "blood",
       x,
       z,
       rot: Math.random() * Math.PI * 2,
-      sx: (big ? 1.7 : 0.85) * (0.75 + Math.random() * 0.7),
-      sz: (big ? 1.7 : 0.85) * (0.75 + Math.random() * 0.7),
-      a: 0.8,
+      sx: target,
+      sz: target * (0.75 + Math.random() * 0.4),
+      a: 0.82,
       dying: false,
+      grow: 2,
+      target,
     });
     this.decalDirty = true;
+  }
+
+  private evict(): void {
+    if (this.stamps.length < 400) return;
+    const oldest = this.stamps.find((s) => !s.dying) ?? this.stamps[0];
+    if (oldest) oldest.dying = true;
+    if (this.stamps.length > 430) {
+      const dead = this.stamps.findIndex((s) => s.dying && s.a < 0.15);
+      if (dead >= 0) this.stamps.splice(dead, 1);
+    }
+  }
+
+  private onBlood(x: number, z: number): boolean {
+    for (const s of this.stamps) {
+      if (s.kind === "foot" || s.a < 0.15) continue;
+      const rad = Math.max(0.55, s.sx * 0.55);
+      const dx = s.x - x;
+      const dz = s.z - z;
+      if (dx * dx + dz * dz < rad * rad) return true;
+    }
+    return false;
+  }
+
+  private takeGib(): Gib | undefined {
+    const free = this.gibs.find((g) => !g.mesh.isEnabled() || (!g.settled && g.life <= 0));
+    if (free && !free.settled) return free;
+    let oldest: Gib | undefined;
+    let age = -1;
+    for (const g of this.gibs) {
+      if (!g.settled) continue;
+      if (g.age >= age) {
+        age = g.age;
+        oldest = g;
+      }
+    }
+    return oldest ?? free;
+  }
+
+  private markSky(url: string, file: string): void {
+    const line = this.skyLines.find((c) => c.url.endsWith(file));
+    if (line) line.failed = true;
+    else if (!this.failures.includes(url)) this.failures.push(url);
+  }
+
+  private async loadSky(): Promise<void> {
+    const tries: { url: string; credit: string; hdr: boolean; name: string; author: string; license: string }[] = [
+      {
+        url: "/assets/hdri/courtyard_night_1k.hdr",
+        credit: "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/courtyard_night_1k.hdr",
+        hdr: true,
+        name: "Courtyard Night",
+        author: "Poly Haven",
+        license: "CC0",
+      },
+      {
+        url: "/assets/hdri/blaubeuren_night_1k.hdr",
+        credit: "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/blaubeuren_night_1k.hdr",
+        hdr: true,
+        name: "Blaubeuren Night",
+        author: "Poly Haven",
+        license: "CC0",
+      },
+      {
+        url: "/assets/hdri/environmentSpecular.env",
+        credit: "https://assets.babylonjs.com/environments/environmentSpecular.env",
+        hdr: false,
+        name: "Specular environment",
+        author: "Babylon.js",
+        license: "Apache-2.0",
+      },
+    ];
+    for (const t of tries) {
+      const ok = await this.trySky(t.url, t.hdr);
+      this.skyLines.push({ name: t.name, author: t.author, license: t.license, url: t.credit, failed: !ok });
+      if (ok) return;
+    }
+  }
+
+  private trySky(url: string, hdr: boolean): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      try {
+        if (!hdr) {
+          const tex = CubeTexture.CreateFromPrefilteredData(url, this.scene);
+          tex.onLoadObservable.addOnce(() => {
+            this.scene.environmentTexture = tex;
+            this.scene.environmentIntensity = 0.42;
+            done(true);
+          });
+          window.setTimeout(() => done(false), 6000);
+          return;
+        }
+        const tex = new HDRCubeTexture(url, this.scene, 256, false, false, false, true);
+        tex.onLoadObservable.addOnce(() => {
+          if (settled) {
+            tex.dispose();
+            return;
+          }
+          this.scene.environmentTexture = tex;
+          this.scene.environmentIntensity = 0.42;
+          done(true);
+        });
+        window.setTimeout(() => {
+          if (!settled) {
+            tex.dispose();
+            done(false);
+          }
+        }, 8000);
+      } catch (err) {
+        console.error("sky", url, err);
+        done(false);
+      }
+    });
   }
 
   private flushDecals(): void {
