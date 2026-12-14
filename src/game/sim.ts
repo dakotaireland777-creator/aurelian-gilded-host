@@ -107,8 +107,14 @@ export interface Shock {
 export interface DeathEvt {
   x: number;
   z: number;
+  yaw: number;
   kind: EnemyKind;
   big: boolean;
+}
+export interface HitEvt {
+  x: number;
+  z: number;
+  kind: EnemyKind;
 }
 export interface BoomEvt {
   x: number;
@@ -154,7 +160,7 @@ export interface HudSnap {
   running: boolean;
 }
 
-const MAX_E = 72;
+const MAX_E = 172;
 const MAX_B = 180;
 const MAX_EB = 56;
 const MAX_G = 64;
@@ -287,6 +293,7 @@ export class Sim {
   kills = 0;
 
   deaths: DeathEvt[] = [];
+  hits: HitEvt[] = [];
   booms: BoomEvt[] = [];
   shake = 0;
 
@@ -493,18 +500,18 @@ export class Sim {
   }
 
   private queueWave(n: number): void {
-    const count = 6 + n * 3;
+    const count = Math.min(168, 30 + (n - 1) * 14);
     const q: EnemyKind[] = [];
     if (n % 5 === 0) {
       q.push("maw");
-      const adds = Math.floor(count * 0.45);
+      const adds = Math.min(48, Math.floor(count * 0.45));
       for (let i = 0; i < adds; i++) q.push(i % 3 === 0 ? "skitter" : "broodling");
     } else {
       for (let i = 0; i < count; i++) q.push(this.rollKind(n));
       if (n >= 6) q.push("priest");
     }
     this.spawnQ = q;
-    this.spawnT = n === 1 ? 1.15 : 0.45;
+    this.spawnT = 0.05;
   }
 
   private rollKind(wave: number): EnemyKind {
@@ -532,16 +539,20 @@ export class Sim {
     if (!slot) return;
     const def = ENEMIES[kind];
     const hpMul = this.scale(this.wave) * (def.boss ? 1 + (this.wave / 5 - 1) * 0.35 : 1);
-    let ang = Math.random() * Math.PI * 2;
-    let x = Math.cos(ang) * (ARENA_R - 2.2);
-    let z = Math.sin(ang) * (ARENA_R - 2.2);
+    const ang = Math.random() * Math.PI * 2;
+    const dist = 17 + Math.random() * 8;
+    let x = this.x + Math.sin(ang) * dist;
+    let z = this.z + Math.cos(ang) * dist;
     const placed = pushOut(x, z, def.radius);
     x = placed.x;
     z = placed.z;
-    if (Math.hypot(x - this.x, z - this.z) < 8) {
-      ang += Math.PI;
-      x = Math.cos(ang) * (ARENA_R - 2.4);
-      z = Math.sin(ang) * (ARENA_R - 2.4);
+    if (Math.hypot(x - this.x, z - this.z) < 11) {
+      const rim = Math.atan2(x - this.x, z - this.z) || ang;
+      x = this.x + Math.sin(rim) * Math.min(ARENA_R - def.radius - 1, 24);
+      z = this.z + Math.cos(rim) * Math.min(ARENA_R - def.radius - 1, 24);
+      const again = pushOut(x, z, def.radius);
+      x = again.x;
+      z = again.z;
     }
     slot.alive = true;
     slot.kind = kind;
@@ -566,6 +577,7 @@ export class Sim {
 
   step(dt: number, input: InputFrame): void {
     this.deaths.length = 0;
+    this.hits.length = 0;
     this.booms.length = 0;
     this.shake = 0;
     if (!this.running || this.dead || this.offer) return;
@@ -1028,6 +1040,7 @@ export class Sim {
       this.kill(e, opts.weapon);
       return true;
     }
+    if (!opts.tick) this.hits.push({ x: e.x, z: e.z, kind: e.kind });
     return false;
   }
 
@@ -1065,7 +1078,7 @@ export class Sim {
     const gain = Math.floor(e.score * (1 + this.combo * 0.08) * (1 + this.wave * 0.015));
     this.score += gain;
     this.grantXp(e.xp);
-    this.deaths.push({ x: e.x, z: e.z, kind: e.kind, big: e.boss || e.kind === "carapace" || e.kind === "reaver" });
+    this.deaths.push({ x: e.x, z: e.z, yaw: e.yaw, kind: e.kind, big: e.boss || e.kind === "carapace" || e.kind === "reaver" });
     this.dropGem(e.x, e.z, e.xp);
     if (e.boss) this.dropGem(e.x + 0.6, e.z, e.xp);
     const pike = weapon === "pike";
@@ -1366,7 +1379,7 @@ export class Sim {
         if (d < e.r + this.r + 0.45) {
           this.enemyBoom(e.x, e.z, 2.6, e.damage);
           e.alive = false;
-          this.deaths.push({ x: e.x, z: e.z, kind: e.kind, big: true });
+          this.deaths.push({ x: e.x, z: e.z, yaw: e.yaw, kind: e.kind, big: true });
           this.score += e.score;
           this.grantXp(e.xp);
           continue;
@@ -1386,23 +1399,49 @@ export class Sim {
   }
 
   private separate(): void {
+    const cell = 2.4;
+    const origin = ARENA_R + 2;
+    const cols = 34;
+    const buckets: number[][] = [];
     const list = this.enemies;
     for (let i = 0; i < list.length; i++) {
       const a = list[i]!;
       if (!a.alive) continue;
-      for (let j = i + 1; j < list.length; j++) {
-        const b = list[j]!;
-        if (!b.alive) continue;
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const d = Math.hypot(dx, dz);
-        const min = a.r + b.r + 0.08;
-        if (d < min && d > 0.0001) {
-          const k = ((min - d) / d) * 0.5;
-          a.x -= dx * k;
-          a.z -= dz * k;
-          b.x += dx * k;
-          b.z += dz * k;
+      const cx = Math.max(0, Math.min(cols - 1, ((a.x + origin) / cell) | 0));
+      const cz = Math.max(0, Math.min(cols - 1, ((a.z + origin) / cell) | 0));
+      const key = cz * cols + cx;
+      (buckets[key] ??= []).push(i);
+    }
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i]!;
+      if (!a.alive) continue;
+      const cx = Math.max(0, Math.min(cols - 1, ((a.x + origin) / cell) | 0));
+      const cz = Math.max(0, Math.min(cols - 1, ((a.z + origin) / cell) | 0));
+      for (let oz = -1; oz <= 1; oz++) {
+        const nz = cz + oz;
+        if (nz < 0 || nz >= cols) continue;
+        for (let ox = -1; ox <= 1; ox++) {
+          const nx = cx + ox;
+          if (nx < 0 || nx >= cols) continue;
+          const bucket = buckets[nz * cols + nx];
+          if (!bucket) continue;
+          for (const j of bucket) {
+            if (j <= i) continue;
+            const b = list[j]!;
+            if (!b.alive) continue;
+            const dx = b.x - a.x;
+            const dz = b.z - a.z;
+            const min = a.r + b.r + 0.08;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < min * min && d2 > 1e-8) {
+              const d = Math.sqrt(d2);
+              const k = ((min - d) / d) * 0.5;
+              a.x -= dx * k;
+              a.z -= dz * k;
+              b.x += dx * k;
+              b.z += dz * k;
+            }
+          }
         }
       }
     }
@@ -1601,7 +1640,7 @@ export class Sim {
     const alive = this.aliveCount();
     if (this.spawnQ.length > 0) {
       this.spawnT -= dt;
-      const interval = Math.max(0.16, 0.72 - this.wave * 0.025);
+      const interval = Math.max(0.04, 0.14 - this.wave * 0.008);
       if (this.spawnT <= 0 && alive < MAX_E - 1) {
         this.spawnT = interval;
         const kind = this.spawnQ.shift();

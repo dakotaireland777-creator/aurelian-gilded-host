@@ -21,7 +21,7 @@ export interface ArmorColor {
 }
 
 export const COLORS: ArmorColor[] = [
-  { id: "aureate", name: "Aureate", plate: "#c6a15b", trim: "#1e4f86", cloth: "#101820", glow: "#e8c97a" },
+  { id: "aureate", name: "Aureate", plate: "#1b3f9a", trim: "#d4a017", cloth: "#101820", glow: "#ffd36a" },
   { id: "ash", name: "Ash Penitent", plate: "#b7b1a4", trim: "#1a1a1a", cloth: "#2a2420", glow: "#d9d2c5" },
   { id: "voidvigil", name: "Void Vigil", plate: "#8d93a0", trim: "#3a2158", cloth: "#120c18", glow: "#c4b0ea" },
   { id: "blood", name: "Blood Tithe", plate: "#8a3a32", trim: "#c6a15b", cloth: "#1a0c0a", glow: "#e07060" },
@@ -334,12 +334,12 @@ export interface EnemyDef {
 export const ENEMIES: Record<EnemyKind, EnemyDef> = {
   broodling: { kind: "broodling", name: "Broodling", hp: 8, speed: 6.1, damage: 5, radius: 0.34, score: 6, xp: 2 },
   skitter: { kind: "skitter", name: "Skitter", hp: 18, speed: 4.7, damage: 8, radius: 0.48, score: 12, xp: 3 },
-  carapace: { kind: "carapace", name: "Carapace", hp: 58, speed: 3.15, damage: 14, radius: 0.72, score: 24, xp: 6 },
+  carapace: { kind: "carapace", name: "Carapace", hp: 58, speed: 3.15, damage: 14, radius: 1.15, score: 24, xp: 6 },
   spitter: { kind: "spitter", name: "Spitter", hp: 28, speed: 3.35, damage: 11, radius: 0.5, score: 18, xp: 5 },
   burster: { kind: "burster", name: "Burster", hp: 24, speed: 5.35, damage: 26, radius: 0.52, score: 16, xp: 5 },
-  reaver: { kind: "reaver", name: "Reaver", hp: 74, speed: 4.2, damage: 16, radius: 0.62, score: 42, xp: 9 },
-  priest: { kind: "priest", name: "Brood-Priest", hp: 96, speed: 2.55, damage: 10, radius: 0.7, score: 55, xp: 12 },
-  maw: { kind: "maw", name: "Mawcolossus", hp: 980, speed: 2.15, damage: 22, radius: 1.85, score: 480, xp: 40, boss: true },
+  reaver: { kind: "reaver", name: "Reaver", hp: 74, speed: 4.2, damage: 16, radius: 0.95, score: 42, xp: 9 },
+  priest: { kind: "priest", name: "Brood-Priest", hp: 96, speed: 2.55, damage: 10, radius: 0.85, score: 55, xp: 12 },
+  maw: { kind: "maw", name: "Mawcolossus", hp: 980, speed: 2.15, damage: 22, radius: 3.2, score: 480, xp: 40, boss: true },
 };
 
 export const ARENA_R = 40;

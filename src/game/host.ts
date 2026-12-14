@@ -1,19 +1,21 @@
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
-import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
+import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import { Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
-import { Ray } from "@babylonjs/core/Culling/ray";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
-import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
-import { ARENA_R, PILLARS, colorById, type CardOffer, type ClassId, type ColorId, type EnemyKind } from "./content";
+import { HighlightLayer } from "@babylonjs/core/Layers/highlightLayer";
+import { Ray } from "@babylonjs/core/Culling/ray";
+import { ARENA_R, PILLARS, colorById, type CardOffer, type ClassId, type ColorId } from "./content";
 import { Sim, type HudSnap, type InputFrame } from "./sim";
+import { Atmosphere } from "./atmosphere";
+import { Roster, type CreditLine } from "./cast";
 
 export interface DeathReport {
   score: number;
@@ -27,6 +29,7 @@ export interface HostCallbacks {
   onHud: (snap: HudSnap) => void;
   onOffer: (cards: CardOffer[]) => void;
   onDeath: (report: DeathReport) => void;
+  onCredits?: (lines: CreditLine[]) => void;
 }
 
 export interface TouchState {
@@ -39,7 +42,6 @@ export interface TouchState {
   block: boolean;
 }
 
-const PITCH = (55 * Math.PI) / 180;
 const MOVE_KEYS = new Set([
   "KeyW",
   "KeyA",
@@ -73,26 +75,10 @@ function makeMat(name: string, scene: Scene, hex: string, emit = 0): StandardMat
   return m;
 }
 
-interface BugView {
-  root: TransformNode;
-  body: Mesh;
-  plate: Mesh;
-  nozzle: Mesh;
-  horn: Mesh;
-}
-
-interface Gib {
-  mesh: Mesh;
-  vx: number;
-  vy: number;
-  vz: number;
-  life: number;
-  spin: number;
-}
-
-interface Decal {
+interface Boom {
   mesh: Mesh;
   life: number;
+  r: number;
 }
 
 declare global {
@@ -109,6 +95,8 @@ declare global {
     __aurelian?: {
       deploy: () => void;
       choose: (i: number) => void;
+      ready: () => boolean;
+      credits: () => CreditLine[];
     };
   }
 }
@@ -117,9 +105,13 @@ export class AurelianHost {
   readonly sim = new Sim();
   private readonly engine: Engine;
   private readonly scene: Scene;
-  private readonly camera: FreeCamera;
+  private readonly camera: ArcRotateCamera;
   private readonly canvas: HTMLCanvasElement;
   private readonly cb: HostCallbacks;
+  private readonly atmo: Atmosphere;
+  private readonly roster: Roster;
+  private readonly highlight: HighlightLayer;
+  private highlighted: Mesh[] = [];
 
   private keys = new Set<string>();
   private forced: Set<string> | null = null;
@@ -141,8 +133,8 @@ export class AurelianHost {
     block: false,
   };
 
-  private zoom = 22;
-  private zoomNow = 22;
+  private zoom = 19;
+  private zoomNow = 19;
   private focusX = 0;
   private focusZ = 0;
   private shakeAmp = 0;
@@ -161,23 +153,16 @@ export class AurelianHost {
   private trim!: StandardMaterial;
   private cloth!: StandardMaterial;
   private glow!: StandardMaterial;
-  private root!: TransformNode;
-  private hipL!: TransformNode;
-  private hipR!: TransformNode;
-  private armR!: TransformNode;
   private shield!: Mesh;
   private swingArc!: Mesh;
-  private muzzle!: Mesh;
+  private ring!: Mesh;
   private bannerRoot!: TransformNode;
   private bannerRing!: Mesh;
-  private bugs: BugView[] = [];
   private pBullets: Mesh[] = [];
   private eBullets: Mesh[] = [];
   private gemMeshes: Mesh[] = [];
   private shockMeshes: Mesh[] = [];
-  private gibs: Gib[] = [];
-  private decals: Decal[] = [];
-  private booms: { mesh: Mesh; life: number; r: number }[] = [];
+  private booms: Boom[] = [];
 
   private readonly onKeyDown: (e: KeyboardEvent) => void;
   private readonly onKeyUp: (e: KeyboardEvent) => void;
@@ -202,30 +187,48 @@ export class AurelianHost {
     this.scene = new Scene(this.engine);
     this.scene.clearColor = new Color4(0.027, 0.03, 0.047, 1);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogDensity = 0.007;
+    this.scene.fogDensity = 0.008;
     this.scene.fogColor = new Color3(0.027, 0.03, 0.047);
     this.scene.skipPointerMovePicking = true;
-    this.camera = new FreeCamera("cam", new Vector3(0, 16, 12), this.scene);
-    this.camera.fov = 0.7;
-    this.camera.minZ = 0.2;
-    this.camera.maxZ = 140;
+    this.camera = new ArcRotateCamera("cam", Math.PI / 2, (35 * Math.PI) / 180, 19, Vector3.Zero(), this.scene);
+    this.camera.fov = 0.8;
+    this.camera.minZ = 0.15;
+    this.camera.maxZ = 130;
+    this.camera.lowerBetaLimit = (35 * Math.PI) / 180;
+    this.camera.upperBetaLimit = (35 * Math.PI) / 180;
+    this.camera.lowerAlphaLimit = Math.PI / 2;
+    this.camera.upperAlphaLimit = Math.PI / 2;
+    this.camera.lowerRadiusLimit = 13;
+    this.camera.upperRadiusLimit = 34;
+    this.camera.inertia = 0;
+    this.camera.inputs.clear();
     this.scene.activeCamera = this.camera;
+    void Ray;
 
     const hemi = new HemisphericLight("hemi", new Vector3(0, 1, 0.2), this.scene);
-    hemi.intensity = 0.72;
+    hemi.intensity = 0.62;
     hemi.diffuse = new Color3(0.72, 0.76, 0.88);
-    hemi.groundColor = new Color3(0.12, 0.1, 0.08);
+    hemi.groundColor = new Color3(0.1, 0.08, 0.07);
     const sun = new DirectionalLight("sun", new Vector3(0.35, -1, 0.25), this.scene);
-    sun.intensity = 1.25;
+    sun.intensity = 1.15;
     sun.diffuse = new Color3(1, 0.9, 0.7);
-    const rim = new PointLight("rim", new Vector3(0, 4, 6), this.scene);
-    rim.intensity = 1.4;
-    rim.diffuse = new Color3(0.55, 0.72, 1);
-    rim.range = 28;
+
+    this.atmo = new Atmosphere(this.scene, this.camera);
+    this.roster = new Roster(this.scene, () => {
+      this.refreshHighlight();
+      this.roster.markTextureFailures(this.atmo.failures);
+      this.cb.onCredits?.(this.roster.creditLines());
+    });
+    this.highlight = new HighlightLayer("playerglow", this.scene);
+    this.highlight.blurHorizontalSize = 0.6;
+    this.highlight.blurVerticalSize = 0.6;
+    this.highlight.outerGlow = true;
+    this.highlight.innerGlow = true;
 
     this.buildPlaza();
-    this.buildMarine();
+    this.buildProps();
     this.buildPools();
+    this.refreshHighlight();
     this.placeCamera(0);
 
     this.onKeyDown = (e) => {
@@ -265,7 +268,7 @@ export class AurelianHost {
     this.onContext = (e) => e.preventDefault();
     this.onWheel = (e) => {
       e.preventDefault();
-      this.zoom = Math.max(14, Math.min(36, this.zoom + Math.sign(e.deltaY) * 1.35));
+      this.zoom = Math.max(13, Math.min(34, this.zoom + Math.sign(e.deltaY) * 1.2));
     };
     this.onResize = () => this.engine.resize();
 
@@ -295,6 +298,8 @@ export class AurelianHost {
     window.__aurelian = {
       deploy: () => this.deploy("bulwark", "aureate", []),
       choose: (i) => this.choose(i),
+      ready: () => this.roster.isReady(),
+      credits: () => this.roster.creditLines(),
     };
 
     this.engine.runRenderLoop(() => {
@@ -324,11 +329,17 @@ export class AurelianHost {
     this.applyColor(color);
   }
 
+  showClass(id: ClassId): void {
+    this.roster.setClass(id);
+    this.refreshHighlight();
+  }
+
   deploy(classId: ClassId, color: ColorId, purchased: string[], hymnUrl = ""): void {
     this.deathSent = false;
     this.offerSent = false;
     this.paused = false;
-    this.zoom = 22;
+    this.zoom = 19;
+    this.showClass(classId);
     this.applyColor(color);
     this.sim.start(classId, purchased);
     this.focusX = 0;
@@ -366,9 +377,26 @@ export class AurelianHost {
     if (window.__controlsTest) delete window.__controlsTest;
     if (window.__aurelian) delete window.__aurelian;
     this.hymn?.pause();
+    this.atmo.dispose();
+    this.roster.dispose();
     this.engine.stopRenderLoop();
     this.scene.dispose();
     this.engine.dispose();
+  }
+
+  fps(): number {
+    return this.engine.getFps();
+  }
+
+  credits(): CreditLine[] {
+    return this.roster.creditLines();
+  }
+
+  private refreshHighlight(): void {
+    for (const mesh of this.highlighted) this.highlight.removeMesh(mesh);
+    const color = Color3.FromHexString("#ffcc44");
+    this.highlighted = this.roster.marineMeshes();
+    for (const mesh of this.highlighted) this.highlight.addMesh(mesh, color);
   }
 
   private playHymn(url: string): void {
@@ -418,7 +446,6 @@ export class AurelianHost {
       const sx = ((this.pointerX - rect.left) / Math.max(1, rect.width)) * this.engine.getRenderWidth();
       const sy = ((this.pointerY - rect.top) / Math.max(1, rect.height)) * this.engine.getRenderHeight();
       const ray = this.scene.createPickingRay(sx, sy, Matrix.Identity(), this.camera);
-      void Ray;
       if (Math.abs(ray.direction.y) > 1e-4) {
         const t = -ray.origin.y / ray.direction.y;
         if (t > 0) {
@@ -485,8 +512,14 @@ export class AurelianHost {
   }
 
   private consumeJuice(): void {
+    for (const h of this.sim.hits) this.atmo.splatter(h.x, h.z, false);
     for (const d of this.sim.deaths) {
-      this.burst(d.x, d.z, d.big, d.kind);
+      this.atmo.splatter(d.x, d.z, true);
+      this.roster.noteDeath(d);
+    }
+    if (this.sim.muzzleT > 0.02) {
+      const m = this.roster.muzzleWorld();
+      this.atmo.flash(m.x, m.y, m.z);
     }
     for (const b of this.sim.booms) {
       const puff = this.booms.find((p) => p.life <= 0);
@@ -501,78 +534,26 @@ export class AurelianHost {
     if (this.sim.shake > this.shakeAmp) this.shakeAmp = this.sim.shake;
   }
 
-  private burst(x: number, z: number, big: boolean, kind: EnemyKind): void {
-    const n = big ? 8 : 5;
-    for (let i = 0; i < n; i++) {
-      const g = this.gibs.find((gib) => gib.life <= 0) ?? this.gibs[i % this.gibs.length]!;
-      const ang = Math.random() * Math.PI * 2;
-      const sp = 2 + Math.random() * (big ? 7 : 4.5);
-      g.life = 0.8 + Math.random() * 0.6;
-      g.vx = Math.cos(ang) * sp;
-      g.vz = Math.sin(ang) * sp;
-      g.vy = 3 + Math.random() * (big ? 6 : 4);
-      g.spin = Math.random() * 8;
-      g.mesh.position.set(x, 0.4 + Math.random() * 0.5, z);
-      g.mesh.scaling.setAll(big ? 0.28 + Math.random() * 0.25 : 0.14 + Math.random() * 0.16);
-      g.mesh.setEnabled(true);
-      g.mesh.material = kind === "burster" || Math.random() > 0.55 ? this.ichor : this.flesh;
-    }
-    const decal = this.decals.find((d) => d.life <= 0) ?? this.decals[0]!;
-    decal.life = 9;
-    decal.mesh.position.set(x, 0.04, z);
-    decal.mesh.rotation.y = Math.random() * Math.PI * 2;
-    const s = big ? 2.4 : 1.15 + Math.random() * 0.6;
-    decal.mesh.scaling.set(s, 1, s * (0.7 + Math.random() * 0.5));
-    decal.mesh.visibility = 0.85;
-    decal.mesh.setEnabled(true);
-  }
-
-  private ichor!: StandardMaterial;
-  private flesh!: StandardMaterial;
-
   private syncWorld(dt: number): void {
     const moving = this.lastSpeed > 0.4 && this.sim.running;
-    this.walkAmt += ((moving ? 1 : 0) - this.walkAmt) * Math.min(1, dt * 8);
-    this.walk += dt * (6 + this.lastSpeed * 0.35);
-    this.root.position.set(this.sim.x, this.sim.running ? 0 : Math.sin(performance.now() / 600) * 0.03, this.sim.z);
-    this.root.rotation.y = this.sim.yaw + Math.PI;
-    this.hipL.rotation.x = Math.sin(this.walk) * 0.7 * this.walkAmt;
-    this.hipR.rotation.x = Math.sin(this.walk + Math.PI) * 0.7 * this.walkAmt;
-    this.armR.rotation.x = this.sim.swingT > 0 ? -1.1 : Math.sin(this.walk) * 0.25 * this.walkAmt;
+    this.roster.update(dt, this.sim, moving);
     const blocking = this.sim.blocking;
     if (blocking) {
-      this.shield.position.set(-0.05, 1.2, 0.62);
-      this.shield.rotation.set(0.1, -0.25, 0);
-      this.shield.scaling.set(1.15, 1.15, 1);
+      this.shield.position.set(-0.15, 1.15, 0.55);
+      this.shield.rotation.set(0.15, -0.2, 0);
+      this.shield.scaling.set(1.05, 1.05, 1);
     } else {
-      this.shield.position.set(-0.42, 1.28, -0.28);
-      this.shield.rotation.set(0.4, 1.15, 0.2);
-      this.shield.scaling.set(0.85, 0.85, 0.85);
+      this.shield.position.set(-0.48, 1.2, -0.15);
+      this.shield.rotation.set(0.35, 1.2, 0.15);
+      this.shield.scaling.set(0.82, 0.82, 0.82);
     }
     this.swingArc.setEnabled(this.sim.swingT > 0);
-    this.muzzle.setEnabled(this.sim.muzzleT > 0);
-
-    for (let i = 0; i < this.bugs.length; i++) {
-      const e = this.sim.enemies[i];
-      const v = this.bugs[i]!;
-      if (!e?.alive) {
-        v.root.setEnabled(false);
-        continue;
-      }
-      v.root.setEnabled(true);
-      const punch = 1 + e.flash * 3;
-      v.root.position.set(e.x, 0, e.z);
-      v.root.rotation.y = e.yaw;
-      v.root.scaling.setAll(e.r * 2.05 * punch);
-      v.plate.setEnabled(e.kind === "carapace" || e.kind === "maw" || e.kind === "priest" || e.kind === "reaver");
-      v.nozzle.setEnabled(e.kind === "spitter" || e.kind === "burster");
-      v.horn.setEnabled(e.kind === "reaver" || e.kind === "maw" || e.kind === "priest");
-      v.body.material =
-        e.kind === "burster" ? this.burstMat : e.kind === "priest" || e.kind === "maw" ? this.priestMat : this.chitin;
-    }
+    const pulse = 1 + Math.sin(performance.now() / 420) * 0.08;
+    this.ring.position.set(this.sim.x, 0.04, this.sim.z);
+    this.ring.scaling.set(pulse, pulse, 1);
 
     this.syncPool(this.pBullets, this.sim.bullets, 0.55, true);
-    this.syncPool(this.eBullets, this.sim.ebullets, 0.4, false);
+    this.syncPool(this.eBullets, this.sim.ebullets, this.sim.running ? 1.15 : 0.4, false);
     for (let i = 0; i < this.gemMeshes.length; i++) {
       const g = this.sim.gems[i];
       const m = this.gemMeshes[i]!;
@@ -598,28 +579,10 @@ export class AurelianHost {
     if (this.sim.banner) {
       this.bannerRoot.setEnabled(true);
       this.bannerRoot.position.set(this.sim.banner.x, 0, this.sim.banner.z);
-      const pulse = 1 + Math.sin(performance.now() / 180) * 0.04;
-      this.bannerRing.scaling.set(this.sim.banner.r * pulse, this.sim.banner.r * pulse, this.sim.banner.r * pulse);
+      const wave = 1 + Math.sin(performance.now() / 180) * 0.04;
+      this.bannerRing.scaling.set(this.sim.banner.r * wave, this.sim.banner.r * wave, this.sim.banner.r * wave);
     } else this.bannerRoot.setEnabled(false);
 
-    for (const g of this.gibs) {
-      if (g.life <= 0) continue;
-      g.life -= dt;
-      g.vy -= 16 * dt;
-      g.mesh.position.x += g.vx * dt;
-      g.mesh.position.y = Math.max(0.08, g.mesh.position.y + g.vy * dt);
-      g.mesh.position.z += g.vz * dt;
-      if (g.mesh.position.y <= 0.08) g.vy *= -0.25;
-      g.mesh.rotation.x += g.spin * dt;
-      g.mesh.visibility = Math.max(0, g.life);
-      if (g.life <= 0) g.mesh.setEnabled(false);
-    }
-    for (const d of this.decals) {
-      if (d.life <= 0) continue;
-      d.life -= dt;
-      d.mesh.visibility = Math.min(0.8, d.life / 3);
-      if (d.life <= 0) d.mesh.setEnabled(false);
-    }
     for (const b of this.booms) {
       if (b.life <= 0) continue;
       b.life -= dt;
@@ -629,11 +592,8 @@ export class AurelianHost {
       if (b.life <= 0) b.mesh.setEnabled(false);
     }
     this.shakeAmp = Math.max(0, this.shakeAmp - dt * 1.8);
+    this.atmo.update(dt);
   }
-
-  private chitin!: StandardMaterial;
-  private burstMat!: StandardMaterial;
-  private priestMat!: StandardMaterial;
 
   private syncPool(
     meshes: Mesh[],
@@ -662,26 +622,17 @@ export class AurelianHost {
   }
 
   private placeCamera(dt: number): void {
-    const follow = this.sim.running ? 1 - Math.exp(-7 * Math.max(dt, 0.001)) : 1;
-    let lookX = 0;
-    let lookZ = 0;
-    if (this.sim.running && this.pointerX >= 0) {
-      const dx = Math.max(-3, Math.min(3, (this.sim.x - this.focusX) * 0));
-      void dx;
-    }
-    this.focusX += (this.sim.x + lookX - this.focusX) * follow;
-    this.focusZ += (this.sim.z + lookZ - this.focusZ) * follow;
-    this.zoomNow += (this.zoom - this.zoomNow) * (dt > 0 ? 1 - Math.exp(-6 * dt) : 1);
-    const dist = this.zoomNow;
+    const k = dt > 0 ? 1 - Math.exp(-dt / 0.1) : 1;
+    this.focusX += (this.sim.x - this.focusX) * k;
+    this.focusZ += (this.sim.z - this.focusZ) * k;
+    this.zoomNow += (this.zoom - this.zoomNow) * (dt > 0 ? 1 - Math.exp(-dt / 0.12) : 1);
     const jx = (Math.random() - 0.5) * this.shakeAmp;
     const jz = (Math.random() - 0.5) * this.shakeAmp;
-    const eye = 1.15;
-    this.camera.position.set(
-      this.focusX + jx,
-      eye + Math.sin(PITCH) * dist,
-      this.focusZ + Math.cos(PITCH) * dist + jz,
-    );
-    this.camera.setTarget(new Vector3(this.focusX, eye, this.focusZ));
+    this.camera.target.set(this.focusX + jx, 0.9, this.focusZ + jz);
+    this.camera.alpha = Math.PI / 2;
+    this.camera.beta = (35 * Math.PI) / 180;
+    this.camera.radius = this.zoomNow;
+    this.atmo.follow(this.focusX, this.focusZ);
   }
 
   private applyColor(id: ColorId): void {
@@ -697,6 +648,7 @@ export class AurelianHost {
     this.cloth.diffuseColor = cloth;
     this.glow.diffuseColor = glow;
     this.glow.emissiveColor = glow.scale(0.85);
+    this.roster.setTint(c.plate, c.trim);
   }
 
   private buildPlaza(): void {
@@ -729,7 +681,7 @@ export class AurelianHost {
     const groundMat = new StandardMaterial("ground", this.scene);
     groundMat.diffuseTexture = tex;
     groundMat.specularColor = Color3.Black();
-    groundMat.emissiveColor = new Color3(0.22, 0.2, 0.16);
+    groundMat.emissiveColor = new Color3(0.08, 0.07, 0.06);
     const ground = MeshBuilder.CreateGround("ground", { width: 96, height: 96 }, this.scene);
     ground.material = groundMat;
     freeze(ground);
@@ -794,142 +746,39 @@ export class AurelianHost {
     return this.trim;
   }
 
-  private buildMarine(): void {
-    this.plate = makeMat("plate", this.scene, "#c6a15b", 0.08);
+  private buildProps(): void {
+    this.plate = makeMat("plate", this.scene, "#1b3f9a", 0.08);
     this.cloth = makeMat("cloth", this.scene, "#101820", 0);
-    this.glow = makeMat("glow", this.scene, "#e8c97a", 0.9);
-    if (!this.trim) this.trim = makeMat("trim", this.scene, "#1e4f86", 0.15);
+    this.glow = makeMat("glow", this.scene, "#ffd36a", 0.9);
+    if (!this.trim) this.trim = makeMat("trim", this.scene, "#d4a017", 0.15);
     const dark = makeMat("darkmetal", this.scene, "#1a1c22", 0.02);
-    this.root = new TransformNode("marine", this.scene);
-    this.root.scaling.setAll(1.42);
+    const pivot = this.roster.pivot;
 
-    const boot = (x: number) => {
-      const m = MeshBuilder.CreateBox("boot", { width: 0.28, height: 0.22, depth: 0.46 }, this.scene);
-      m.parent = this.root;
-      m.position.set(x, 0.11, 0.04);
-      m.material = dark;
-      m.isPickable = false;
-    };
-    boot(-0.18);
-    boot(0.18);
-
-    this.hipL = new TransformNode("hipL", this.scene);
-    this.hipR = new TransformNode("hipR", this.scene);
-    this.hipL.parent = this.root;
-    this.hipR.parent = this.root;
-    this.hipL.position.set(-0.18, 0.82, 0);
-    this.hipR.position.set(0.18, 0.82, 0);
-    const leg = (hip: TransformNode) => {
-      const m = MeshBuilder.CreateBox("leg", { width: 0.26, height: 0.62, depth: 0.3 }, this.scene);
-      m.parent = hip;
-      m.position.y = -0.32;
-      m.material = this.plate;
-      m.isPickable = false;
-    };
-    leg(this.hipL);
-    leg(this.hipR);
-
-    const skirt = MeshBuilder.CreateBox("skirt", { width: 0.78, height: 0.22, depth: 0.48 }, this.scene);
-    skirt.parent = this.root;
-    skirt.position.y = 0.92;
-    skirt.material = this.cloth;
-    skirt.isPickable = false;
-
-    const torso = MeshBuilder.CreateBox("torso", { width: 0.78, height: 0.58, depth: 0.46 }, this.scene);
-    torso.parent = this.root;
-    torso.position.y = 1.28;
-    torso.material = this.plate;
-    torso.isPickable = false;
-
-    const chest = MeshBuilder.CreateBox("chest", { width: 0.4, height: 0.28, depth: 0.08 }, this.scene);
-    chest.parent = this.root;
-    chest.position.set(0, 1.32, 0.26);
-    chest.material = this.trim;
-    chest.isPickable = false;
-
-    const pauldron = (x: number) => {
-      const m = MeshBuilder.CreateBox("paul", { width: 0.4, height: 0.22, depth: 0.4 }, this.scene);
-      m.parent = this.root;
-      m.position.set(x, 1.58, 0);
-      m.material = this.plate;
-      m.isPickable = false;
-    };
-    pauldron(-0.48);
-    pauldron(0.48);
-
-    const helm = MeshBuilder.CreateBox("helm", { width: 0.4, height: 0.38, depth: 0.42 }, this.scene);
-    helm.parent = this.root;
-    helm.position.y = 1.86;
-    helm.material = this.plate;
-    helm.isPickable = false;
-    const visor = MeshBuilder.CreateBox("visor", { width: 0.28, height: 0.06, depth: 0.06 }, this.scene);
-    visor.parent = this.root;
-    visor.position.set(0, 1.84, 0.22);
-    visor.material = this.glow;
-    visor.isPickable = false;
-    const crest = MeshBuilder.CreateBox("crest", { width: 0.08, height: 0.28, depth: 0.28 }, this.scene);
-    crest.parent = this.root;
-    crest.position.set(0, 2.12, -0.02);
-    crest.material = this.trim;
-    crest.isPickable = false;
-
-    const pack = MeshBuilder.CreateBox("pack", { width: 0.42, height: 0.48, depth: 0.22 }, this.scene);
-    pack.parent = this.root;
-    pack.position.set(0, 1.3, -0.32);
-    pack.material = dark;
-    pack.isPickable = false;
-
-    this.armR = new TransformNode("armR", this.scene);
-    this.armR.parent = this.root;
-    this.armR.position.set(0.52, 1.35, 0.1);
-    const gun = MeshBuilder.CreateBox("gun", { width: 0.12, height: 0.12, depth: 0.7 }, this.scene);
-    gun.parent = this.armR;
-    gun.position.set(0, -0.05, 0.4);
-    gun.material = dark;
-    gun.isPickable = false;
-    const barrel = MeshBuilder.CreateCylinder("barrel", { height: 0.45, diameter: 0.07, tessellation: 6 }, this.scene);
-    barrel.parent = this.armR;
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, -0.05, 0.85);
-    barrel.material = this.trim;
-    barrel.isPickable = false;
-    this.muzzle = MeshBuilder.CreateSphere("muzzle", { diameter: 0.22, segments: 6 }, this.scene);
-    this.muzzle.parent = this.armR;
-    this.muzzle.position.set(0, -0.05, 1.1);
-    this.muzzle.material = this.glow;
-    this.muzzle.setEnabled(false);
-    this.muzzle.isPickable = false;
-
-    const blade = MeshBuilder.CreateBox("blade", { width: 0.08, height: 0.12, depth: 0.85 }, this.scene);
-    blade.parent = this.root;
-    blade.position.set(-0.42, 1.05, 0.45);
-    blade.material = this.glow;
-    blade.isPickable = false;
-
-    this.shield = MeshBuilder.CreateBox("shield", { width: 0.72, height: 1.05, depth: 0.1 }, this.scene);
-    this.shield.parent = this.root;
+    this.shield = MeshBuilder.CreateBox("shield", { width: 0.62, height: 0.92, depth: 0.08 }, this.scene);
+    this.shield.parent = pivot;
     this.shield.material = this.trim;
     this.shield.isPickable = false;
-    const boss = MeshBuilder.CreateCylinder("boss", { height: 0.12, diameter: 0.22, tessellation: 8 }, this.scene);
+    const boss = MeshBuilder.CreateCylinder("boss", { height: 0.1, diameter: 0.2, tessellation: 8 }, this.scene);
     boss.parent = this.shield;
     boss.rotation.x = Math.PI / 2;
-    boss.position.z = 0.08;
+    boss.position.z = 0.07;
     boss.material = this.plate;
     boss.isPickable = false;
-    this.shield.position.set(-0.42, 1.28, -0.28);
+    this.shield.position.set(-0.48, 1.2, -0.15);
 
-    this.swingArc = MeshBuilder.CreateBox("arc", { width: 1.6, height: 0.08, depth: 0.35 }, this.scene);
-    this.swingArc.parent = this.root;
-    this.swingArc.position.set(0, 1.05, 1.35);
+    this.swingArc = MeshBuilder.CreateBox("arc", { width: 1.5, height: 0.06, depth: 0.28 }, this.scene);
+    this.swingArc.parent = pivot;
+    this.swingArc.position.set(0, 1.05, 1.15);
     this.swingArc.material = this.glow;
     this.swingArc.setEnabled(false);
     this.swingArc.isPickable = false;
 
-    const cape = MeshBuilder.CreateBox("cape", { width: 0.55, height: 0.9, depth: 0.05 }, this.scene);
-    cape.parent = this.root;
-    cape.position.set(0, 1.15, -0.42);
-    cape.material = this.cloth;
-    cape.isPickable = false;
+    const halo = makeMat("halo", this.scene, "#ffd36a", 1);
+    halo.disableLighting = true;
+    this.ring = MeshBuilder.CreateTorus("halo", { diameter: 2.8, thickness: 0.045, tessellation: 42 }, this.scene);
+    this.ring.rotation.x = Math.PI / 2;
+    this.ring.material = halo;
+    this.ring.isPickable = false;
 
     this.bannerRoot = new TransformNode("standard", this.scene);
     const pole = MeshBuilder.CreateCylinder("pole", { height: 2.4, diameter: 0.08, tessellation: 6 }, this.scene);
@@ -949,47 +798,10 @@ export class AurelianHost {
     this.bannerRing.material = this.glow;
     this.bannerRing.isPickable = false;
     this.bannerRoot.setEnabled(false);
+    void dark;
   }
 
   private buildPools(): void {
-    this.chitin = makeMat("chitin", this.scene, "#1c2418", 0.05);
-    this.flesh = makeMat("flesh", this.scene, "#6a2430", 0.15);
-    this.ichor = makeMat("ichor", this.scene, "#3d4a22", 0.2);
-    this.burstMat = makeMat("burst", this.scene, "#6d7a32", 0.45);
-    this.priestMat = makeMat("priest", this.scene, "#243028", 0.2);
-    const eye = makeMat("eye", this.scene, "#b6e36a", 0.9);
-    for (let i = 0; i < this.sim.enemies.length; i++) {
-      const root = new TransformNode(`bug${i}`, this.scene);
-      const body = MeshBuilder.CreateSphere("bbody", { diameter: 1, segments: 6 }, this.scene);
-      body.parent = root;
-      body.position.y = 0.45;
-      body.scaling.set(1, 0.72, 1.25);
-      body.material = this.chitin;
-      body.isPickable = false;
-      const plate = MeshBuilder.CreateBox("bplate", { width: 0.85, height: 0.16, depth: 0.7 }, this.scene);
-      plate.parent = root;
-      plate.position.y = 0.78;
-      plate.material = this.priestMat;
-      plate.isPickable = false;
-      const nozzle = MeshBuilder.CreateCylinder("nozzle", { height: 0.45, diameter: 0.18, tessellation: 5 }, this.scene);
-      nozzle.parent = root;
-      nozzle.rotation.x = Math.PI / 2;
-      nozzle.position.set(0, 0.4, 0.55);
-      nozzle.material = this.ichor;
-      nozzle.isPickable = false;
-      const horn = MeshBuilder.CreateCylinder("horn", { height: 0.55, diameterTop: 0.02, diameterBottom: 0.12, tessellation: 4 }, this.scene);
-      horn.parent = root;
-      horn.position.set(0, 0.95, 0.1);
-      horn.material = this.flesh;
-      horn.isPickable = false;
-      const e1 = MeshBuilder.CreateSphere("eye", { diameter: 0.14, segments: 4 }, this.scene);
-      e1.parent = root;
-      e1.position.set(0.16, 0.55, 0.42);
-      e1.material = eye;
-      e1.isPickable = false;
-      root.setEnabled(false);
-      this.bugs.push({ root, body, plate, nozzle, horn });
-    }
     const bolt = makeMat("bolt", this.scene, "#f0d48a", 0.95);
     const spit = makeMat("spit", this.scene, "#8fbf45", 0.8);
     for (let i = 0; i < this.sim.bullets.length; i++) {
@@ -1023,23 +835,6 @@ export class AurelianHost {
       m.isPickable = false;
       m.setEnabled(false);
       this.shockMeshes.push(m);
-    }
-    for (let i = 0; i < 48; i++) {
-      const mesh = MeshBuilder.CreateBox(`gib${i}`, { size: 0.22 }, this.scene);
-      mesh.material = this.ichor;
-      mesh.isPickable = false;
-      mesh.setEnabled(false);
-      this.gibs.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, spin: 0 });
-    }
-    const blood = makeMat("blood", this.scene, "#2a1a14", 0);
-    blood.alpha = 0.72;
-    for (let i = 0; i < 32; i++) {
-      const mesh = MeshBuilder.CreateDisc(`decal${i}`, { radius: 0.55, tessellation: 6 }, this.scene);
-      mesh.rotation.x = Math.PI / 2;
-      mesh.material = blood;
-      mesh.isPickable = false;
-      mesh.setEnabled(false);
-      this.decals.push({ mesh, life: 0 });
     }
     const puffMat = makeMat("puff", this.scene, "#e6c98a", 0.6);
     puffMat.alpha = 0.5;

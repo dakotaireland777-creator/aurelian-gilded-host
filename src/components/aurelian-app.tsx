@@ -10,6 +10,7 @@ import {
   type ColorId,
 } from "@/game/content";
 import type { AurelianHost, DeathReport, TouchState } from "@/game/host";
+import type { CreditLine } from "@/game/cast";
 import type { HudSnap } from "@/game/sim";
 import { buyUpgrade, loadSave, grantRun, noteBest, setColor, setLastClass, type SaveData, defaultSave } from "@/game/save";
 
@@ -67,6 +68,11 @@ export function AurelianApp() {
   const [earned, setEarned] = useState(0);
   const [error, setError] = useState("");
   const [coarse, setCoarse] = useState(false);
+  const [creditsOpen, setCreditsOpen] = useState(false);
+  const [credits, setCredits] = useState<CreditLine[]>([]);
+  const [showFps, setShowFps] = useState(false);
+  const [fps, setFps] = useState(0);
+  const showFpsRef = useRef(false);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -93,6 +99,7 @@ export function AurelianApp() {
         host = new Host(canvasRef.current, {
           onHud: (snap) => {
             setHud(snap);
+            if (showFpsRef.current) setFps(Math.round(host?.fps() ?? 0));
             if (snap.score > saveRef.current.bestScore) {
               const next = noteBest(saveRef.current, snap.score);
               saveRef.current = next;
@@ -109,17 +116,25 @@ export function AurelianApp() {
             setSave(next);
             setEarned(marks);
             setReport(rep);
+            setCredits(host?.credits() ?? []);
             setPhase("dead");
           },
+          onCredits: (lines) => setCredits(lines),
         });
         host.preview(loaded.colors[startClass]);
+        host.showClass(startClass);
         hostRef.current = host;
       } catch (err) {
         setError(err instanceof Error ? err.message : "The plaza could not be raised.");
       }
     });
     const onKey = (e: KeyboardEvent) => {
-      if (phaseRef.current === "level" && (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3")) {
+      if (e.code === "F3") {
+        e.preventDefault();
+        showFpsRef.current = !showFpsRef.current;
+        setShowFps(showFpsRef.current);
+        if (showFpsRef.current) setFps(Math.round(hostRef.current?.fps() ?? 0));
+      } else if (phaseRef.current === "level" && (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3")) {
         e.preventDefault();
         pick(Number(e.code.slice(5)) - 1);
       } else if (e.code === "Escape" && phaseRef.current === "play") {
@@ -155,6 +170,7 @@ export function AurelianApp() {
 
   function selectClass(id: ClassId) {
     setClassId(id);
+    hostRef.current?.showClass(id);
     if (save.unlocked[id]) hostRef.current?.preview(save.colors[id]);
   }
 
@@ -198,6 +214,10 @@ export function AurelianApp() {
           onPaint={paint}
           onBuy={buy}
           onDeploy={deploy}
+          onCredits={() => {
+            setCredits(hostRef.current?.credits() ?? credits);
+            setCreditsOpen(true);
+          }}
         />
       ) : null}
 
@@ -231,10 +251,25 @@ export function AurelianApp() {
           earned={earned}
           best={save.bestScore}
           marks={save.marks}
+          credits={credits}
           onRise={() => {
             setPhase("select");
+            hostRef.current?.showClass(classId);
             hostRef.current?.preview(saveRef.current.colors[classId]);
           }}
+        />
+      ) : null}
+
+      {showFps ? (
+        <p className="pointer-events-none absolute top-2 right-2 z-40 bg-bg/80 px-2 py-1 font-mono text-xs text-gold">
+          {fps} fps
+        </p>
+      ) : null}
+
+      {creditsOpen ? (
+        <CreditsPanel
+          lines={credits}
+          onClose={() => setCreditsOpen(false)}
         />
       ) : null}
     </main>
@@ -249,6 +284,7 @@ function SelectChrome({
   onPaint,
   onBuy,
   onDeploy,
+  onCredits,
 }: {
   save: SaveData;
   classId: ClassId;
@@ -257,6 +293,7 @@ function SelectChrome({
   onPaint: (id: ColorId) => void;
   onBuy: (id: string) => void;
   onDeploy: () => void;
+  onCredits: () => void;
 }) {
   const def = classById(classId);
   return (
@@ -357,8 +394,11 @@ function SelectChrome({
         >
           {locked ? `Locked — ${def.unlock} marks earned` : "Deploy"}
         </button>
+        <button onClick={onCredits} className="min-h-11 text-sm text-cobalt underline-offset-2 hover:underline">
+          Credits
+        </button>
         <p className="text-center text-xs text-muted">
-          WASD moves on the screen. Mouse aims. Hold left click. Right click shields. Space bash. E banner. Q Last Stand. F oath.
+          WASD moves on the screen. Mouse aims. Hold left click. Right click shields. Space bash. E banner. Q Last Stand. F oath. F3 fps.
         </p>
       </footer>
     </div>
@@ -529,17 +569,20 @@ function DeathScreen({
   earned,
   best,
   marks,
+  credits,
   onRise,
 }: {
   report: DeathReport;
   earned: number;
   best: number;
   marks: number;
+  credits: CreditLine[];
   onRise: () => void;
 }) {
+  const failed = credits.filter((c) => c.failed);
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-bg/80 p-4">
-      <div className="panel w-full max-w-lg p-6 text-center">
+      <div className="panel max-h-[92dvh] w-full max-w-lg overflow-y-auto p-6 text-center">
         <p className="text-xs tracking-widest text-ichor uppercase">The host falls</p>
         <h2 className="mt-2 font-display text-4xl text-gold">Rise again</h2>
         <dl className="mt-5 grid grid-cols-2 gap-3 text-left text-sm">
@@ -564,11 +607,58 @@ function DeathScreen({
           {report.kills} torn. Verse {report.level}. Purse {marks}.
           {report.dogmas.length ? ` Dogmas: ${report.dogmas.map((id) => dogmaById(id).name).join(", ")}.` : ""}
         </p>
+        <CreditsList lines={credits} compact />
+        {failed.length ? (
+          <p className="mt-2 text-left text-xs text-ichor">Failed to load: {failed.map((c) => c.url).join(" · ")}</p>
+        ) : null}
         <button onClick={onRise} className="mt-6 min-h-12 w-full bg-gold px-4 py-3 font-display text-lg text-bg">
           Rise again
         </button>
       </div>
     </div>
+  );
+}
+
+function CreditsPanel({ lines, onClose }: { lines: CreditLine[]; onClose: () => void }) {
+  return (
+    <div className="absolute inset-0 z-40 flex items-center justify-center bg-bg/80 p-4">
+      <div className="panel max-h-[88dvh] w-full max-w-2xl overflow-y-auto p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs tracking-widest text-cobalt uppercase">CC0</p>
+            <h2 className="font-display text-2xl text-gold">Credits</h2>
+          </div>
+          <button onClick={onClose} className="min-h-11 border border-gold px-3 text-sm text-gold">
+            Close
+          </button>
+        </div>
+        <p className="mt-2 text-sm text-muted">Models by Quaternius. Particles by Kenney. Loaded from the project if the original host blocks the browser.</p>
+        <CreditsList lines={lines} />
+      </div>
+    </div>
+  );
+}
+
+function CreditsList({ lines, compact }: { lines: CreditLine[]; compact?: boolean }) {
+  const shown = compact ? lines.slice(0, 8) : lines;
+  return (
+    <ul className={`mt-3 flex flex-col gap-1 text-left text-xs ${compact ? "max-h-28 overflow-y-auto" : ""}`}>
+      {shown.map((line) => (
+        <li key={line.url} className={`border border-border px-2 py-1.5 ${line.failed ? "text-ichor" : "text-muted"}`}>
+          <span className="text-fg">{line.name}</span>
+          {" · "}
+          {line.author}
+          {" · "}
+          {line.license}
+          {line.failed ? " · failed" : ""}
+          <span className="mt-0.5 block truncate text-cobalt">{line.url}</span>
+        </li>
+      ))}
+      {compact && lines.length > shown.length ? (
+        <li className="text-muted">+{lines.length - shown.length} more on the menu credits.</li>
+      ) : null}
+      {lines.length === 0 ? <li className="text-muted">The ledger is still being written.</li> : null}
+    </ul>
   );
 }
 
