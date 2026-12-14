@@ -432,6 +432,8 @@ export class AurelianHost {
       mx /= l;
       mz /= l;
     }
+    // Camera sits on +Z, so Babylon's view +X is world −X. Negate strafe only.
+    mx = -mx;
     this.lastSpeed = l * this.sim.speed;
 
     let aimX = this.sim.x;

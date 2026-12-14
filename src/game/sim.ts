@@ -1721,7 +1721,7 @@ export class Sim {
     };
   }
 
-  /** Screen-relative displacement over one step. +moveX is screen-right (+world X). +moveZ is screen-down (+world Z). */
+  /** Screen-relative step. +moveX is screen-left (+world X; camera sits on +Z). +moveZ is screen-down (+world Z). */
   debugMove(dt: number, moveX: number, moveZ: number): void {
     this.step(dt, {
       moveX,
