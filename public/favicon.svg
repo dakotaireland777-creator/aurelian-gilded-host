@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Aurelian">
+  <rect width="32" height="32" rx="7" fill="#07080c"/>
+  <path fill="#d4b06a" d="M16 3.5 26.5 8.2v8.6c0 5.4-6.2 9.6-10.5 11.7C11.7 26.4 5.5 22.2 5.5 16.8V8.2z"/>
+  <path fill="#7eadd8" d="M14.6 7.2h2.8v17.2h-2.8z"/>
+  <path fill="#efe6d2" d="M16 3.2 22.2 1.2v5.4L16 8.2z"/>
+  <path fill="#c4493a" d="M14.6 12.4h2.8v2.6h-2.8z"/>
+</svg>
