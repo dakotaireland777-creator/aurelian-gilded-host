@@ -353,10 +353,24 @@ for (let i = 0; i < 4; i++) {
   PILLARS.push({ x: Math.cos(a) * 7.2, z: Math.sin(a) * 7.2, r: 0.9 });
 }
 
+/** Powder casks in the nave. Shot or cut, they burst. */
+export const BARRELS: { x: number; z: number; r: number }[] = [
+  { x: 3.5, z: 5.4, r: 0.52 },
+  { x: -3.7, z: 4.5, r: 0.52 },
+  { x: 4.3, z: -4.6, r: 0.52 },
+  { x: -3.1, z: -5.1, r: 0.52 },
+  { x: 9.4, z: 12.2, r: 0.58 },
+  { x: -9.1, z: 11.2, r: 0.58 },
+  { x: 10.4, z: -12.6, r: 0.58 },
+  { x: -11.2, z: -10.2, r: 0.58 },
+  { x: 14.2, z: 2.4, r: 0.55 },
+  { x: -14.6, z: -1.6, r: 0.55 },
+];
+
 export const WAVE_NAMES = [
   "The First Stirring",
   "Chitin Rain",
-  "Plaza of Teeth",
+  "Nave of Teeth",
   "Green Psalm",
   "The Maw Wakes",
   "Procession of Filth",

@@ -1,18 +1,19 @@
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
-import { Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
+import { Vector3, Matrix, Quaternion } from "@babylonjs/core/Maths/math.vector";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { HighlightLayer } from "@babylonjs/core/Layers/highlightLayer";
 import { Ray } from "@babylonjs/core/Culling/ray";
-import { ARENA_R, PILLARS, colorById, type CardOffer, type ClassId, type ColorId } from "./content";
+import { ARENA_R, BARRELS, PILLARS, colorById, type CardOffer, type ClassId, type ColorId } from "./content";
 import { Sim, type HudSnap, type InputFrame } from "./sim";
 import { Atmosphere } from "./atmosphere";
 import { Roster, type CreditLine } from "./cast";
@@ -163,6 +164,7 @@ export class AurelianHost {
   private gemMeshes: Mesh[] = [];
   private shockMeshes: Mesh[] = [];
   private booms: Boom[] = [];
+  private barrelMeshes: InstancedMesh[] = [];
 
   private readonly onKeyDown: (e: KeyboardEvent) => void;
   private readonly onKeyUp: (e: KeyboardEvent) => void;
@@ -185,10 +187,10 @@ export class AurelianHost {
     });
     if (window.innerWidth < 760 && window.devicePixelRatio > 1.5) this.engine.setHardwareScalingLevel(1.25);
     this.scene = new Scene(this.engine);
-    this.scene.clearColor = new Color4(0.027, 0.03, 0.047, 1);
+    this.scene.clearColor = new Color4(0.015, 0.02, 0.04, 1);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogDensity = 0.008;
-    this.scene.fogColor = new Color3(0.027, 0.03, 0.047);
+    this.scene.fogDensity = 0.011;
+    this.scene.fogColor = new Color3(0.03, 0.04, 0.07);
     this.scene.skipPointerMovePicking = true;
     this.camera = new ArcRotateCamera("cam", Math.PI / 2, (35 * Math.PI) / 180, 19, Vector3.Zero(), this.scene);
     this.camera.fov = 0.8;
@@ -205,13 +207,13 @@ export class AurelianHost {
     this.scene.activeCamera = this.camera;
     void Ray;
 
-    const hemi = new HemisphericLight("hemi", new Vector3(0, 1, 0.2), this.scene);
-    hemi.intensity = 0.62;
-    hemi.diffuse = new Color3(0.72, 0.76, 0.88);
-    hemi.groundColor = new Color3(0.1, 0.08, 0.07);
-    const sun = new DirectionalLight("sun", new Vector3(0.35, -1, 0.25), this.scene);
-    sun.intensity = 1.15;
-    sun.diffuse = new Color3(1, 0.9, 0.7);
+    const hemi = new HemisphericLight("hemi", new Vector3(0, 1, 0.15), this.scene);
+    hemi.intensity = 0.42;
+    hemi.diffuse = new Color3(0.55, 0.64, 0.82);
+    hemi.groundColor = new Color3(0.04, 0.035, 0.05);
+    const moon = new DirectionalLight("moon", new Vector3(-0.35, -1, 0.15), this.scene);
+    moon.intensity = 0.72;
+    moon.diffuse = new Color3(0.62, 0.74, 1);
 
     this.atmo = new Atmosphere(this.scene, this.camera);
     this.roster = new Roster(this.scene, () => {
@@ -594,6 +596,9 @@ export class AurelianHost {
       if (b.life <= 0) b.mesh.setEnabled(false);
     }
     this.shakeAmp = Math.max(0, this.shakeAmp - dt * 1.8);
+    for (let i = 0; i < this.barrelMeshes.length; i++) {
+      this.barrelMeshes[i]!.setEnabled((this.sim.barrelHp[i] ?? 0) > 0);
+    }
     this.atmo.update(dt);
   }
 
@@ -654,93 +659,151 @@ export class AurelianHost {
   }
 
   private buildPlaza(): void {
-    const tex = new DynamicTexture("plaza", { width: 1024, height: 1024 }, this.scene, false);
+    const tex = new DynamicTexture("nave", { width: 1024, height: 1024 }, this.scene, false);
     const ctx = tex.getContext() as CanvasRenderingContext2D;
-    ctx.fillStyle = "#6a6052";
+    ctx.fillStyle = "#2a303c";
     ctx.fillRect(0, 0, 1024, 1024);
-    for (let y = 0; y < 1024; y += 64) {
-      for (let x = 0; x < 1024; x += 64) {
-        ctx.fillStyle = ((x + y) / 64) % 2 === 0 ? "#7d7262" : "#564e43";
-        ctx.fillRect(x + 1, y + 1, 62, 62);
+    for (let y = 0; y < 1024; y += 48) {
+      for (let x = 0; x < 1024; x += 48) {
+        const alt = ((x / 48) ^ (y / 48)) & 1;
+        ctx.fillStyle = alt ? "#343b4a" : "#242933";
+        ctx.fillRect(x + 1, y + 1, 46, 46);
       }
     }
-    ctx.strokeStyle = "#f2d48a";
-    ctx.lineWidth = 10;
-    for (const rad of [70, 150, 250, 360, 470]) {
-      ctx.beginPath();
-      ctx.arc(512, 512, rad, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = "#c4a15a";
-    ctx.lineWidth = 4;
+    ctx.fillStyle = "#1c212b";
+    ctx.fillRect(470, 0, 84, 1024);
+    ctx.fillRect(0, 470, 1024, 84);
+    ctx.strokeStyle = "#b8923e";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(478, 8, 68, 1008);
+    ctx.strokeRect(8, 478, 1008, 68);
+    ctx.strokeStyle = "#6e5a32";
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(512, 20);
-    ctx.lineTo(512, 1004);
-    ctx.moveTo(20, 512);
-    ctx.lineTo(1004, 512);
+    ctx.arc(512, 512, 90, 0, Math.PI * 2);
     ctx.stroke();
     tex.update(false);
     const groundMat = new StandardMaterial("ground", this.scene);
     groundMat.diffuseTexture = tex;
-    groundMat.specularColor = Color3.Black();
-    groundMat.emissiveColor = new Color3(0.08, 0.07, 0.06);
+    groundMat.specularColor = new Color3(0.04, 0.04, 0.05);
+    groundMat.emissiveColor = new Color3(0.05, 0.055, 0.07);
     const ground = MeshBuilder.CreateGround("ground", { width: 96, height: 96 }, this.scene);
     ground.material = groundMat;
     freeze(ground);
     groundMat.freeze();
 
-    const stone = makeMat("stone", this.scene, "#8a8174", 0.04);
-    stone.freeze();
-    for (let i = 0; i < 32; i++) {
-      const a = (i / 32) * Math.PI * 2;
-      const wall = MeshBuilder.CreateBox(`wall${i}`, { width: 8.5, height: 3.6, depth: 1.35 }, this.scene);
-      wall.position.set(Math.sin(a) * (ARENA_R + 0.9), 1.8, Math.cos(a) * (ARENA_R + 0.9));
-      wall.rotation.y = a;
-      wall.material = stone;
-      freeze(wall);
-      if (i % 4 === 0) {
-        const pier = MeshBuilder.CreateBox(`pier${i}`, { width: 1.4, height: 6.2, depth: 1.4 }, this.scene);
-        pier.position.set(Math.sin(a) * (ARENA_R + 0.2), 3.1, Math.cos(a) * (ARENA_R + 0.2));
-        pier.material = stone;
-        freeze(pier);
-        const cap = MeshBuilder.CreateBox(`cap${i}`, { width: 2.2, height: 0.4, depth: 2.2 }, this.scene);
-        cap.position.set(pier.position.x, 6.2, pier.position.z);
-        cap.material = this.goldTrim();
-        freeze(cap);
+    const stone = makeMat("stone", this.scene, "#3c4250", 0.05);
+    const dark = makeMat("ashlar", this.scene, "#2c313c", 0.04);
+    const gold = this.goldTrim();
+    const blocks: number[] = [];
+    const put = (x: number, y: number, z: number, sx: number, sy: number, sz: number, yaw = 0) => {
+      const m = Matrix.Compose(new Vector3(sx, sy, sz), Quaternion.RotationYawPitchRoll(yaw, 0, 0), new Vector3(x, y, z));
+      m.copyToArray(blocks, blocks.length);
+    };
+    const wallRun = (x: number, z0: number, z1: number, yaw: number) => {
+      const steps = 14;
+      for (let i = 0; i < steps; i++) {
+        const t = i / (steps - 1);
+        const z = z0 + (z1 - z0) * t;
+        if (Math.abs(z) < 2.4) continue;
+        const broken = i % 5 === 4;
+        const h = broken ? 3.2 : 6.4;
+        put(x, h * 0.5, z, 1.35, h, 2.7, yaw);
+        if (!broken) put(x, h + 0.35, z, 1.7, 0.45, 3.05, yaw);
+      }
+    };
+    wallRun(13.2, -20, 20, 0);
+    wallRun(-13.2, -20, 20, 0);
+    for (let i = 0; i < 9; i++) {
+      const x = -11 + i * 2.75;
+      if (Math.abs(x) < 2.6) continue;
+      const h = i % 4 === 0 ? 3.4 : 5.6;
+      put(x, h * 0.5, 21.5, 2.5, h, 1.3, 0);
+      put(x, h * 0.5, -21.5, 2.5, h, 1.3, 0);
+    }
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      if (i % 6 === 0) continue;
+      const h = 4.2 + (i % 3) * 1.3;
+      put(Math.sin(a) * (ARENA_R + 0.6), h * 0.5, Math.cos(a) * (ARENA_R + 0.6), 7.2, h, 1.5, a);
+    }
+    let seed = 11;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed % 1000) / 1000;
+    };
+    for (let i = 0; i < 26; i++) {
+      const x = (rnd() - 0.5) * 36;
+      const z = (rnd() - 0.5) * 40;
+      if (Math.hypot(x, z) < 4.5) continue;
+      const s = 0.45 + rnd() * 0.7;
+      put(x, s * 0.35, z, s * (0.8 + rnd()), s * 0.55, s * (0.7 + rnd()), rnd() * 1.2);
+    }
+    const ashlar = MeshBuilder.CreateBox("ashlar", { size: 1 }, this.scene);
+    ashlar.material = dark;
+    ashlar.isPickable = false;
+    ashlar.alwaysSelectAsActiveMesh = true;
+    const buf = new Float32Array(blocks);
+    ashlar.thinInstanceSetBuffer("matrix", buf, 16, false);
+    ashlar.thinInstanceCount = blocks.length / 16;
+
+    const cols: number[] = [];
+    const putC = (x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+      const m = Matrix.Compose(new Vector3(sx, sy, sz), Quaternion.Identity(), new Vector3(x, y, z));
+      m.copyToArray(cols, cols.length);
+    };
+    for (const p of PILLARS) {
+      const d = p.r * 2;
+      putC(p.x, 3.6, p.z, d, 7.2, d);
+      put(p.x, 7.35, p.z, d * 1.35, 0.42, d * 1.35, 0);
+      put(p.x, 0.28, p.z, d * 1.45, 0.5, d * 1.45, 0);
+    }
+    const col = MeshBuilder.CreateCylinder("pier", { height: 1, diameter: 1, tessellation: 8 }, this.scene);
+    col.material = stone;
+    col.isPickable = false;
+    col.alwaysSelectAsActiveMesh = true;
+    const cbuf = new Float32Array(cols);
+    col.thinInstanceSetBuffer("matrix", cbuf, 16, false);
+    col.thinInstanceCount = cols.length / 16;
+
+    const shaftMat = new StandardMaterial("shaft", this.scene);
+    shaftMat.emissiveColor = new Color3(0.62, 0.74, 0.95);
+    shaftMat.diffuseColor = Color3.Black();
+    shaftMat.specularColor = Color3.Black();
+    shaftMat.alpha = 0.1;
+    shaftMat.disableLighting = true;
+    shaftMat.backFaceCulling = false;
+    for (const z of [-8, 0, 8]) {
+      for (const side of [-1, 1]) {
+        const shaft = MeshBuilder.CreatePlane("shaft", { size: 1 }, this.scene);
+        shaft.material = shaftMat;
+        shaft.scaling.set(4.2, 16, 1);
+        shaft.position.set(side * 10.5, 7.2, z);
+        shaft.rotation.z = side * -0.62;
+        shaft.isPickable = false;
       }
     }
-    const pillarMat = makeMat("pillar", this.scene, "#9a8f80", 0.05);
-    pillarMat.freeze();
-    for (const p of PILLARS) {
-      const col = MeshBuilder.CreateCylinder("col", { height: 4.2, diameter: p.r * 2, tessellation: 8 }, this.scene);
-      col.position.set(p.x, 2.1, p.z);
-      col.material = pillarMat;
-      freeze(col);
-      const cap = MeshBuilder.CreateBox("ccap", { width: p.r * 2.4, height: 0.35, depth: p.r * 2.4 }, this.scene);
-      cap.position.set(p.x, 4.3, p.z);
-      cap.material = this.goldTrim();
-      freeze(cap);
+
+    const wood = makeMat("wood", this.scene, "#6b4a2c", 0.03);
+    const hoop = makeMat("hoop", this.scene, "#c6a15a", 0.35);
+    const src = MeshBuilder.CreateCylinder("cask", { height: 0.95, diameterTop: 0.62, diameterBottom: 0.7, tessellation: 8 }, this.scene);
+    src.material = wood;
+    src.isVisible = false;
+    src.position.y = -40;
+    src.isPickable = false;
+    for (const b of BARRELS) {
+      const mesh = src.createInstance("cask");
+      mesh.position.set(b.x, 0.48, b.z);
+      mesh.isPickable = false;
+      const band = MeshBuilder.CreateTorus("band", { diameter: 0.72, thickness: 0.045, tessellation: 10 }, this.scene);
+      band.parent = mesh;
+      band.position.y = 0.12;
+      band.material = hoop;
+      band.isPickable = false;
+      this.barrelMeshes.push(mesh);
     }
-    const ringMat = makeMat("ring", this.scene, "#f0d48a", 0.85);
-    for (const diameter of [14, 26]) {
-      const ring = MeshBuilder.CreateTorus("ring", { diameter, thickness: 0.08, tessellation: 48 }, this.scene);
-      ring.rotation.x = Math.PI / 2;
-      ring.position.y = 0.05;
-      ring.material = ringMat;
-      freeze(ring);
-    }
-    const brazierMat = makeMat("flame", this.scene, "#e7a04a", 1);
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const bowl = MeshBuilder.CreateCylinder("bowl", { height: 0.5, diameterTop: 0.9, diameterBottom: 0.45, tessellation: 6 }, this.scene);
-      bowl.position.set(Math.sin(a) * 11, 0.4, Math.cos(a) * 11);
-      bowl.material = pillarMat;
-      freeze(bowl);
-      const flame = MeshBuilder.CreateSphere("flame", { diameter: 0.45, segments: 6 }, this.scene);
-      flame.position.set(bowl.position.x, 0.9, bowl.position.z);
-      flame.material = brazierMat;
-      flame.isPickable = false;
-    }
+    void gold;
+    void stone;
   }
 
   private goldTrim(): StandardMaterial {

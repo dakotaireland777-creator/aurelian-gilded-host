@@ -1,5 +1,6 @@
 import {
   ARENA_R,
+  BARRELS,
   BOONS,
   ENEMIES,
   MAX_WEAPONS,
@@ -174,8 +175,27 @@ function len(x: number, z: number): number {
   return Math.hypot(x, z);
 }
 
+const barrelLive = BARRELS.map(() => true);
+
 function pushOut(x: number, z: number, r: number): { x: number; z: number } {
-  for (const p of PILLARS) {
+  const circles: { x: number; z: number; r: number }[] = PILLARS;
+  for (let i = 0; i < circles.length; i++) {
+    const p = circles[i]!;
+    const dx = x - p.x;
+    const dz = z - p.z;
+    const d = Math.hypot(dx, dz);
+    const min = p.r + r;
+    if (d < min && d > 0.0001) {
+      const k = (min - d) / d;
+      x += dx * k;
+      z += dz * k;
+    } else if (d <= 0.0001) {
+      x += min;
+    }
+  }
+  for (let i = 0; i < BARRELS.length; i++) {
+    if (!barrelLive[i]) continue;
+    const p = BARRELS[i]!;
     const dx = x - p.x;
     const dz = z - p.z;
     const d = Math.hypot(dx, dz);
@@ -294,6 +314,7 @@ export class Sim {
 
   deaths: DeathEvt[] = [];
   hits: HitEvt[] = [];
+  barrelHp: number[] = BARRELS.map(() => 22);
   booms: BoomEvt[] = [];
   shake = 0;
 
@@ -407,6 +428,10 @@ export class Sim {
     this.spawnQ = [];
     this.calmT = 0;
     this.boons = {};
+    for (let i = 0; i < BARRELS.length; i++) {
+      this.barrelHp[i] = 22;
+      barrelLive[i] = true;
+    }
     const def = classById(classId);
     this.oathName = def.oathName;
     this.weapons = [
@@ -899,6 +924,23 @@ export class Sim {
         this.boom(e.x, e.z, 1.7 * this.area, dmg * 0.45, true);
       }
     }
+    for (let i = 0; i < BARRELS.length; i++) {
+      if (this.barrelHp[i]! <= 0) continue;
+      const br = BARRELS[i]!;
+      const dx = br.x - this.x;
+      const dz = br.z - this.z;
+      const d = Math.hypot(dx, dz);
+      if (d > range + br.r) continue;
+      if (arc < 6) {
+        const ang = Math.atan2(dx, dz);
+        let diff = ang - this.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (Math.abs(diff) > arc * 0.5) continue;
+      }
+      hitAny = true;
+      this.crackBarrel(i, dmg);
+    }
     if (def.id === "crescent" || (this.dogmas.includes("procession") && def.id === "halberd")) {
       const speed = def.id === "crescent" ? 24 : 28;
       this.launchBullet(this.bullets, this.bCursorNext(), {
@@ -1214,6 +1256,21 @@ export class Sim {
     g.v = Math.max(2, v);
   }
 
+  private crackBarrel(i: number, dmg: number): void {
+    if (this.barrelHp[i]! <= 0) return;
+    this.barrelHp[i] = Math.max(0, this.barrelHp[i]! - dmg);
+    if (this.barrelHp[i]! > 0) return;
+    barrelLive[i] = false;
+    const b = BARRELS[i]!;
+    this.boom(b.x, b.z, 2.6, 26 * this.dmgMul, true);
+    this.shake = Math.max(this.shake, 0.22);
+    for (let j = 0; j < BARRELS.length; j++) {
+      if (j === i || this.barrelHp[j]! <= 0) continue;
+      const o = BARRELS[j]!;
+      if (Math.hypot(o.x - b.x, o.z - b.z) < 2.8) this.crackBarrel(j, 40);
+    }
+  }
+
   private boom(x: number, z: number, radius: number, dmg: number, friendly: boolean): void {
     this.booms.push({ x, z, r: radius, friendly });
     if (!friendly) {
@@ -1521,6 +1578,21 @@ export class Sim {
         if (b.explode > 0 && playerOwned) this.boom(b.x, b.z, b.explode, b.dmg * 0.85, true);
         b.alive = false;
         continue;
+      }
+      if (playerOwned) {
+        let broke = false;
+        for (let i = 0; i < BARRELS.length; i++) {
+          if (this.barrelHp[i]! <= 0) continue;
+          const br = BARRELS[i]!;
+          if (Math.hypot(b.x - br.x, b.z - br.z) >= br.r + b.r) continue;
+          this.crackBarrel(i, b.dmg);
+          if (b.explode > 0) this.boom(b.x, b.z, b.explode, b.dmg * 0.45, true);
+          if (b.pierce <= 0) b.alive = false;
+          else b.pierce -= 1;
+          broke = true;
+          break;
+        }
+        if (broke) continue;
       }
       if (playerOwned) {
         for (let i = 0; i < this.enemies.length; i++) {
