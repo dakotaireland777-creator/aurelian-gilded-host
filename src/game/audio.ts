@@ -1,6 +1,19 @@
 import type { CreditLine } from "./cast";
 import type { Sim } from "./sim";
 import { AUDIO_BANK, type AudioFile } from "./audio-bank";
+import {
+  MUSIC_CROSSFADE,
+  canRetire,
+  combatIntensity,
+  desiredLayer,
+  freshHold,
+  nearPhrase,
+  pushIntensity,
+  trackThresholds,
+  type IntensitySample,
+  type MusicLayer,
+  type ThresholdHold,
+} from "./music-bed";
 
 export interface Mix {
   music: number;
@@ -49,12 +62,13 @@ function rand(a: number, b: number): number {
 }
 
 type Bus = "sfx" | "voice" | "music";
-type Layer = "drone" | "groove" | "peak";
+type Layer = MusicLayer;
 
 interface Stem {
   src: AudioBufferSourceNode;
   gain: GainNode;
   started: number;
+  dur: number;
 }
 
 /**
@@ -85,9 +99,7 @@ export class Soundscape {
   private peakVisits = 0;
   private waveSeen = 1;
   private grooveDirty = false;
-  private want: Layer = "drone";
   private bar = 2;
-  private acc = 0;
   private duckUntil = 0;
   private nextDread = 12;
   private nextChain = 28;
@@ -99,6 +111,11 @@ export class Soundscape {
   private ricCd = 0;
   private runOn = false;
   private deadPlayed = false;
+  private layerAge = 0;
+  private musicClock = 0;
+  private smooth = 0;
+  private readonly samples: IntensitySample[] = [];
+  private hold: ThresholdHold = freshHold();
 
   constructor(private readonly notify: () => void) {
     const seen = new Set<string>();
@@ -191,13 +208,16 @@ export class Soundscape {
     this.grooveIdx = Math.floor(Math.random() * Math.max(1, this.slotCount("groove")));
     this.peakVisits = 0;
     this.grooveDirty = false;
-    this.want = "drone";
     this.layer = "drone";
+    this.layerAge = 0;
+    this.musicClock = 0;
+    this.smooth = 0;
+    this.samples.length = 0;
+    this.hold = freshHold();
     this.nextDread = rand(8, 15);
     this.nextChain = rand(20, 40);
-    this.stopStem(this.opening);
-    this.opening = null;
-    this.playLayer("drone", true);
+    this.fadeStem(this.opening);
+    this.playLayer("drone");
     this.play("announce", { pitch: 0.75, bus: "voice", gain: 0.95 });
   }
 
@@ -260,7 +280,6 @@ export class Soundscape {
         this.play("roar", { bus: "voice", gain: 1, pitch: 0.6 });
         this.play("sting", { bus: "sfx", gain: 0.85 });
         this.play("boomLow", { bus: "sfx", gain: 0.95 });
-        this.want = "peak";
         break;
       case "bossDead":
         this.play("boom", { bus: "sfx", gain: 1 });
@@ -298,20 +317,27 @@ export class Soundscape {
       return;
     }
     if (!this.runOn && sim.running) this.startRun();
-    this.acc += dt;
-    if (this.acc >= 0.25) {
-      this.acc = 0;
-      this.want = this.intensityLayer(sim);
-    }
+    if (!this.runOn) return;
+    this.layerAge += dt;
     if (sim.wave !== this.waveSeen) {
       this.waveSeen = sim.wave;
       const n = this.slotCount("groove");
       if (n > 0) this.grooveIdx = (this.grooveIdx + 1) % n;
       if (this.layer === "groove") this.grooveDirty = true;
     }
-    if ((this.want !== this.layer || this.grooveDirty) && this.atBar()) {
-      this.grooveDirty = false;
-      this.playLayer(this.want, false);
+    if (!sim.dead) this.trackIntensity(sim, dt);
+    // Boss waves and the death screen skip the hold. Everything else waits
+    // on the smoothed intensity, the hysteresis timers, and a phrase boundary.
+    if (sim.dead) {
+      if (this.layer !== "drone") this.playLayer("drone");
+    } else if (this.bossPressure(sim)) {
+      if (this.layer !== "peak") this.playLayer("peak");
+    } else {
+      const next = desiredLayer(this.layer, this.hold, this.smooth);
+      const swapGroove = this.grooveDirty && this.layer === "groove" && next === "groove";
+      if ((next !== this.layer || swapGroove) && canRetire(this.layerAge, this.atPhrase(), !!this.stem)) {
+        this.playLayer(next);
+      }
     }
     this.applyGains();
     if (sim.running && !sim.dead && !this.paused) {
@@ -476,7 +502,7 @@ export class Soundscape {
     src.connect(g);
     g.connect(dest);
     src.start();
-    const stem: Stem = { src, gain: g, started: ctx.currentTime };
+    const stem: Stem = { src, gain: g, started: ctx.currentTime, dur: buf.duration };
     if (!loop) {
       src.onended = () => {
         try {
@@ -518,36 +544,39 @@ export class Soundscape {
     else if (kind === "reaver") this.play("scream", { bus: "voice", gain: 0.65 });
   }
 
-  private intensityLayer(sim: Sim): Layer {
+  private trackIntensity(sim: Sim, dt: number): void {
     let alive = 0;
     let near = 0;
-    let boss = false;
     for (const e of sim.enemies) {
       if (!e.alive) continue;
       alive++;
-      if (e.boss) boss = true;
       if (Math.hypot(e.x - sim.x, e.z - sim.z) < 8) near++;
     }
-    if (boss) return "peak";
-    if (alive === 0) return "drone";
-    const crowd = Math.min(1, alive / 26);
-    const close = Math.min(1, near / 6);
-    const hurt = sim.maxHp > 0 && sim.hp / sim.maxHp < 0.4 ? 0.28 : 0;
-    const intensity = crowd * 0.5 + close * 0.38 + hurt;
-    if (intensity > 0.7) return "peak";
-    if (intensity >= 0.25) return "groove";
-    return "drone";
+    const raw = combatIntensity(alive, near, sim.hp, sim.maxHp);
+    this.musicClock += dt;
+    this.smooth = pushIntensity(this.samples, this.musicClock, raw, dt);
+    trackThresholds(this.hold, this.smooth, dt);
   }
 
-  private atBar(): boolean {
-    if (!this.stem || !this.ctx) return true;
-    const t = this.ctx.currentTime - this.stem.started;
-    const m = t % this.bar;
-    return m < 0.12 || this.bar - m < 0.12;
+  /** A boss wave, or a tyrant still on the field, takes the peak bed immediately. */
+  private bossPressure(sim: Sim): boolean {
+    if (sim.wave > 0 && sim.wave % 5 === 0) return true;
+    for (const e of sim.enemies) if (e.alive && e.boss) return true;
+    return false;
   }
 
-  private playLayer(layer: Layer, immediate: boolean): void {
+  /** 8-bar phrase or the looping stem's own end, so a switch never lands mid-phrase. */
+  private atPhrase(): boolean {
+    const stem = this.stem;
+    const ctx = this.ctx;
+    if (!stem || !ctx) return true;
+    return nearPhrase(ctx.currentTime - stem.started, this.bar, stem.dur);
+  }
+
+  private playLayer(layer: Layer): void {
     this.layer = layer;
+    this.layerAge = 0;
+    this.grooveDirty = false;
     const ctx = this.ctx;
     if (!ctx) return;
     let buf: AudioBuffer | undefined;
@@ -567,10 +596,14 @@ export class Soundscape {
       }
     }
     if (open && buf) {
-      this.fadeCurrent(immediate);
-      const stem = this.spawn(open, "music", 1, 1, false);
+      this.fadeCurrent();
+      const stem = this.spawn(open, "music", 0.001, 1, false);
       this.opening = stem;
       if (stem) {
+        const now = ctx.currentTime;
+        stem.gain.gain.cancelScheduledValues(now);
+        stem.gain.gain.setValueAtTime(0.001, now);
+        stem.gain.gain.linearRampToValueAtTime(1, now + MUSIC_CROSSFADE);
         const loopBuf = buf;
         stem.src.onended = () => {
           try {
@@ -581,53 +614,50 @@ export class Soundscape {
           }
           if (this.layer !== "peak" || this.opening !== stem) return;
           this.opening = null;
-          this.crossTo(loopBuf, true);
+          this.crossTo(loopBuf);
         };
       } else {
-        this.crossTo(buf, immediate);
+        this.crossTo(buf);
       }
     } else {
-      this.stopStem(this.opening);
-      this.opening = null;
-      this.crossTo(buf, immediate);
+      this.fadeStem(this.opening);
+      this.crossTo(buf);
     }
     if (layer === "drone") this.ensureWind();
     else this.fadeStem(this.wind);
   }
 
-  private fadeCurrent(immediate: boolean): void {
+  private fadeCurrent(): void {
     const ctx = this.ctx;
     const stem = this.stem;
     if (!ctx || !stem) return;
-    const dur = immediate ? 0.35 : 2.5;
     const now = ctx.currentTime;
     stem.gain.gain.cancelScheduledValues(now);
     stem.gain.gain.setValueAtTime(Math.max(0.001, stem.gain.gain.value), now);
-    stem.gain.gain.linearRampToValueAtTime(0.001, now + dur);
+    stem.gain.gain.linearRampToValueAtTime(0.001, now + MUSIC_CROSSFADE);
     try {
-      stem.src.stop(now + dur + 0.05);
+      stem.src.stop(now + MUSIC_CROSSFADE + 0.05);
     } catch {
       /* already stopped */
     }
     this.stem = null;
   }
 
-  private crossTo(buf: AudioBuffer | undefined, immediate: boolean): void {
+  private crossTo(buf: AudioBuffer | undefined): void {
     const ctx = this.ctx;
     if (!ctx || !buf) return;
-    const dur = immediate ? 0.35 : 2.5;
     const next = this.spawn(buf, "music", 0.001, 1, true);
     if (!next) return;
     const now = ctx.currentTime;
     next.gain.gain.cancelScheduledValues(now);
     next.gain.gain.setValueAtTime(0.001, now);
-    next.gain.gain.linearRampToValueAtTime(1, now + dur);
+    next.gain.gain.linearRampToValueAtTime(1, now + MUSIC_CROSSFADE);
     if (this.stem) {
       const old = this.stem;
       old.gain.gain.cancelScheduledValues(now);
       old.gain.gain.setValueAtTime(old.gain.gain.value, now);
-      old.gain.gain.linearRampToValueAtTime(0.001, now + dur);
-      const stopAt = now + dur + 0.05;
+      old.gain.gain.linearRampToValueAtTime(0.001, now + MUSIC_CROSSFADE);
+      const stopAt = now + MUSIC_CROSSFADE + 0.05;
       try {
         old.src.stop(stopAt);
       } catch {
@@ -650,13 +680,14 @@ export class Soundscape {
     const now = this.ctx.currentTime;
     stem.gain.gain.cancelScheduledValues(now);
     stem.gain.gain.setValueAtTime(Math.max(0.001, stem.gain.gain.value), now);
-    stem.gain.gain.linearRampToValueAtTime(0.001, now + 2.5);
+    stem.gain.gain.linearRampToValueAtTime(0.001, now + MUSIC_CROSSFADE);
     try {
-      stem.src.stop(now + 2.6);
+      stem.src.stop(now + MUSIC_CROSSFADE + 0.05);
     } catch {
       /* already stopped */
     }
     if (stem === this.wind) this.wind = null;
+    if (stem === this.opening) this.opening = null;
   }
 
   private stopStem(stem: Stem | null): void {
