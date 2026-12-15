@@ -1675,6 +1675,27 @@ export class Sim {
     if (best) best.stagger = Math.max(best.stagger, time);
   }
 
+  private face(e: Enemy, want: number, dt: number, turn: number): number {
+    let diff = want - e.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const max = turn * dt;
+    e.yaw += clamp(diff, -max, max);
+    return Math.cos(Math.min(Math.abs(diff), Math.PI));
+  }
+
+  private advance(e: Enemy, spd: number, dt: number): void {
+    e.x += Math.sin(e.yaw) * spd * dt;
+    e.z += Math.cos(e.yaw) * spd * dt;
+  }
+
+  /** Ground enemies turn, then step along their facing so the walk cycle matches the travel. */
+  private pursue(e: Enemy, dx: number, dz: number, spd: number, dt: number, turn: number, creep = 1): void {
+    const align = this.face(e, Math.atan2(dx, dz), dt, turn);
+    const thrust = spd * creep * (0.22 + 0.78 * Math.max(0, align));
+    this.advance(e, thrust, dt);
+  }
+
   private updateEnemies(dt: number): void {
     let priestAura = false;
     for (const e of this.enemies) {
@@ -1699,8 +1720,8 @@ export class Sim {
       const dx = this.x - e.x;
       const dz = this.z - e.z;
       const d = Math.hypot(dx, dz) || 1;
-      e.yaw = Math.atan2(dx, dz);
       if (e.glory || e.stagger > 0) {
+        this.face(e, Math.atan2(dx, dz), dt, 1.4);
         const held = pushOut(e.x, e.z, e.r);
         e.x = held.x;
         e.z = held.z;
@@ -1708,6 +1729,7 @@ export class Sim {
       }
       let spd = e.speed * (e.slow > 0 ? 0.62 : 1) * (priestAura && e.kind !== "priest" ? 1.18 : 1);
       if (e.kind === "spitter") {
+        this.face(e, Math.atan2(dx, dz), dt, 3.6);
         if (d > 8.6) {
           e.x += (dx / d) * spd * dt;
           e.z += (dz / d) * spd * dt;
@@ -1730,12 +1752,13 @@ export class Sim {
           mx += dx / d;
           mz += dz / d;
         } else if (d < 7.2) {
-          mx -= dx / d;
-          mz -= dz / d;
+          mx -= (dx / d) * 0.8;
+          mz -= (dz / d) * 0.8;
         }
-        const ml = Math.hypot(mx, mz) || 1;
-        e.x += (mx / ml) * spd * dt;
-        e.z += (mz / ml) * spd * dt;
+        const bursting = e.chargeT > 0;
+        if (bursting) this.face(e, Math.atan2(dx, dz), dt, 6);
+        else this.face(e, Math.atan2(mx, mz), dt, 4.4);
+        this.advance(e, bursting ? spd * 0.28 : spd, dt);
         if (e.chargeT > 0) e.chargeT -= dt;
         if (e.atkCd <= 0 && d < 18) {
           e.chargeT = 0.16;
@@ -1750,25 +1773,27 @@ export class Sim {
       } else if (e.kind === "maw") {
         if (e.chargeT > 0) {
           e.chargeT -= dt;
+          e.yaw = Math.atan2(e.chargeX, e.chargeZ);
           e.x += e.chargeX * dt;
           e.z += e.chargeZ * dt;
         } else if (e.slamT > 0) {
           e.slamT -= dt;
+          this.face(e, Math.atan2(dx, dz), dt, 1.1);
           if (e.slamT <= 0) {
             this.spawnShock(e.x, e.z, 9.5, e.damage * 1.55, false);
             this.shake = Math.max(this.shake, 1);
             this.hear("boomBig");
           }
         } else {
-          e.x += (dx / d) * spd * 0.7 * dt;
-          e.z += (dz / d) * spd * 0.7 * dt;
+          this.pursue(e, dx, dz, spd, dt, 1.15, 0.72);
           if (e.atkCd <= 0) {
             const p = e.pattern % 3;
             e.pattern++;
             if (p === 0) {
               e.chargeT = 0.85;
-              e.chargeX = (dx / d) * 12;
-              e.chargeZ = (dz / d) * 12;
+              const aim = Math.hypot(dx, dz) || 1;
+              e.chargeX = (dx / aim) * 12;
+              e.chargeZ = (dz / aim) * 12;
               e.atkCd = 2.3;
             } else if (p === 1) {
               e.slamT = 0.85;
@@ -1782,29 +1807,28 @@ export class Sim {
       } else if (e.kind === "carapace") {
         if (e.slamT > 0) {
           e.slamT -= dt;
+          this.face(e, Math.atan2(dx, dz), dt, 1.2);
           if (e.slamT <= 0) {
             this.spawnShock(e.x, e.z, 4.6, e.damage * 1.2, false);
             this.shake = Math.max(this.shake, 0.6);
             this.hear("boomLow");
           }
         } else {
-          e.x += (dx / d) * spd * dt;
-          e.z += (dz / d) * spd * dt;
+          this.pursue(e, dx, dz, spd, dt, 1.35);
           if (e.atkCd <= 0 && d < 3.8) {
             e.slamT = 0.72;
             e.atkCd = 3.2;
           }
         }
       } else if (e.kind === "burster") {
-        e.x += (dx / d) * spd * dt;
-        e.z += (dz / d) * spd * dt;
+        this.pursue(e, dx, dz, spd, dt, 6.5);
         if (d < e.r + this.r + 0.45) {
           this.kill(e, "burst");
           continue;
         }
       } else {
-        e.x += (dx / d) * spd * dt;
-        e.z += (dz / d) * spd * dt;
+        const turn = e.kind === "priest" ? 2.5 : 7.4;
+        this.pursue(e, dx, dz, spd, dt, turn);
       }
       const pos = pushOut(e.x, e.z, e.r);
       e.x = pos.x;

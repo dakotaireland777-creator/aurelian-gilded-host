@@ -90,6 +90,7 @@ declare global {
       setYaw?: (y: number) => void;
       setKeys: (codes: string[]) => void;
       setSteer?: (v: number) => void;
+      enemyClips?: () => { clip: string; playing: number; actors: number; pools: string };
     };
     __aurelian?: {
       deploy: () => void;
@@ -314,6 +315,7 @@ export class AurelianHost {
         this.forced = codes.length ? new Set(codes) : null;
       },
       setSteer: () => {},
+      enemyClips: () => this.roster.clipSample(),
     };
     window.__aurelian = {
       deploy: () => this.deploy("bulwark", "aureate", []),

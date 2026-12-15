@@ -34,6 +34,7 @@ const GH = "https://raw.githubusercontent.com/trebeljahr/quaternius-showcase/mai
 
 interface ClipSet {
   idle: string[];
+  walk?: string[];
   run: string[];
   shoot: string[];
   attack: string[];
@@ -108,7 +109,7 @@ const MODELS: Record<string, ModelSpec> = {
     tint: "#2b1d1d",
     eyes: ["eye"],
     prewarm: 24,
-    clips: { idle: ["Spider_Idle"], run: ["Spider_Walk"], shoot: [], attack: ["Spider_Attack"], hit: [], death: ["Spider_Death"] },
+    clips: { idle: ["Spider_Idle"], walk: ["Spider_Walk"], run: ["Spider_Walk"], shoot: [], attack: ["Spider_Attack"], hit: [], death: ["Spider_Death"] },
   },
   raptor: {
     file: "raptor.glb",
@@ -118,8 +119,8 @@ const MODELS: Record<string, ModelSpec> = {
     height: 1.2,
     tint: "#2b1d1d",
     eyes: ["eye", "red", "lightyellow"],
-    prewarm: 8,
-    clips: { idle: ["Velociraptor_Idle"], run: ["Velociraptor_Run", "Velociraptor_Walk"], shoot: [], attack: ["Velociraptor_Attack"], hit: [], death: ["Velociraptor_Death"] },
+    prewarm: 10,
+    clips: { idle: ["Velociraptor_Idle"], walk: ["Velociraptor_Walk"], run: ["Velociraptor_Run"], shoot: [], attack: ["Velociraptor_Attack"], hit: [], death: ["Velociraptor_Death"] },
   },
   wasp: {
     file: "wasp.glb",
@@ -130,7 +131,7 @@ const MODELS: Record<string, ModelSpec> = {
     tint: "#2b1d1d",
     eyes: ["eye", "orange"],
     prewarm: 3,
-    clips: { idle: ["Wasp_Flying"], run: ["Wasp_Flying"], shoot: [], attack: ["Wasp_Attack"], hit: [], death: ["Wasp_Death"] },
+    clips: { idle: ["Wasp_Flying"], walk: ["Wasp_Flying"], run: ["Wasp_Flying"], shoot: [], attack: ["Wasp_Attack"], hit: [], death: ["Wasp_Death"] },
   },
   trex: {
     file: "trex.glb",
@@ -141,7 +142,7 @@ const MODELS: Record<string, ModelSpec> = {
     tint: "#3a1010",
     eyes: ["eye", "red", "lightyellow"],
     prewarm: 3,
-    clips: { idle: ["TRex_Idle"], run: ["TRex_Run", "TRex_Walk"], shoot: [], attack: ["TRex_Attack"], hit: [], death: ["TRex_Death"] },
+    clips: { idle: ["TRex_Idle"], walk: ["TRex_Walk"], run: ["TRex_Run"], shoot: [], attack: ["TRex_Attack"], hit: [], death: ["TRex_Death"] },
   },
   elite: {
     file: "elite.glb",
@@ -152,7 +153,7 @@ const MODELS: Record<string, ModelSpec> = {
     tint: "#2b1d1d",
     eyes: ["eye"],
     prewarm: 2,
-    clips: { idle: ["Idle"], run: ["Run", "Walk"], shoot: ["Shoot"], attack: ["Shoot", "Attack", "Attack.001"], hit: [], death: ["Death"] },
+    clips: { idle: ["Idle"], walk: ["Walk"], run: ["Run"], shoot: ["Shoot"], attack: ["Shoot", "Attack"], hit: [], death: ["Death"] },
   },
   alien: {
     file: "alien.glb",
@@ -163,7 +164,7 @@ const MODELS: Record<string, ModelSpec> = {
     tint: "#2b1d1d",
     eyes: ["eye", "eyes"],
     prewarm: 2,
-    clips: { idle: ["Alien_Idle"], run: ["Alien_Run", "Alien_Walk"], shoot: [], attack: ["Alien_Punch", "Alien_SwordSlash"], hit: [], death: ["Alien_Death"] },
+    clips: { idle: ["Alien_Idle"], walk: ["Alien_Walk"], run: ["Alien_Run"], shoot: [], attack: ["Alien_Punch", "Alien_SwordSlash"], hit: [], death: ["Alien_Death"] },
   },
 };
 
@@ -171,7 +172,7 @@ const KIND_MODEL: Record<EnemyKind, { model: string; hover: number; mul: number 
   broodling: { model: "spider", hover: 0, mul: 1 },
   skitter: { model: "raptor", hover: 0, mul: 1 },
   burster: { model: "raptor", hover: 0, mul: 1.05 },
-  spitter: { model: "wasp", hover: 2, mul: 1 },
+  spitter: { model: "wasp", hover: 0, mul: 1 },
   carapace: { model: "trex", hover: 0, mul: 1 },
   reaver: { model: "elite", hover: 0, mul: 1 },
   priest: { model: "alien", hover: 0, mul: 1 },
@@ -196,7 +197,22 @@ const FX_CREDITS = [
   "scorch_02.png",
 ];
 
-type ClipKey = "idle" | "run" | "shoot" | "attack" | "hit" | "death";
+type ClipKey = "idle" | "walk" | "run" | "shoot" | "attack" | "hit" | "death";
+
+/** World speed at which the authored clip plays at rate 1. Split picks walk vs run. */
+const GAIT: Record<string, { walk: number; run: number; split: number }> = {
+  spider: { walk: 3.3, run: 3.3, split: 99 },
+  raptor: { walk: 2.15, run: 4.6, split: 3.25 },
+  wasp: { walk: 3.1, run: 3.1, split: 99 },
+  trex: { walk: 1.85, run: 3.5, split: 2.7 },
+  elite: { walk: 2.15, run: 4.3, split: 3.05 },
+  alien: { walk: 2.05, run: 4.1, split: 3.05 },
+};
+
+function feetY(kind: EnemyKind, time: number, salt: number): number {
+  if (kind === "spitter") return 1.05 + Math.sin(time * 3.4 + salt) * 0.2;
+  return 0;
+}
 
 interface BakedPart {
   mesh: Mesh;
@@ -216,11 +232,15 @@ interface Actor {
   model: string;
   eyed: boolean;
   lit: boolean;
+  lastX: number;
+  lastZ: number;
+  lastT: number;
 }
 
 interface InstSlot {
   holder: TransformNode;
   parts: InstancedMesh[];
+  alt: InstancedMesh[];
 }
 
 interface Pool {
@@ -228,6 +248,7 @@ interface Pool {
   actors: Actor[];
   free: Actor[];
   baked: BakedPart[];
+  bakedAlt: BakedPart[];
   instances: InstSlot[];
   instUsed: number;
   scaling: Vector3;
@@ -253,8 +274,8 @@ function matchGroup(groups: AnimationGroup[], names: string[]): AnimationGroup |
   const keys = names.map(normKey);
   for (const key of keys) {
     const hit = groups.find((g) => {
-      const n = normKey(g.name);
-      return n === key || n.endsWith(key);
+      const raw = normKey(g.name).replace(/(spider|raptor|wasp|trex|elite|alien)[a-z0-9]{4}$/, "");
+      return raw === key || raw.endsWith(key);
     });
     if (hit) return hit;
   }
@@ -415,6 +436,7 @@ function normalize(root: TransformNode, meshes: AbstractMesh[], height: number):
     root.computeWorldMatrix(true);
     for (const m of meshes) {
       if (m.getTotalVertices() <= 0) continue;
+      m.refreshBoundingInfo(true, false);
       m.computeWorldMatrix(true);
       const bb = m.getBoundingInfo().boundingBox;
       minX = Math.min(minX, bb.minimumWorld.x);
@@ -453,17 +475,26 @@ function relTo(mesh: AbstractMesh, ancestor: TransformNode): { p: Vector3; q: Qu
   return { p, q, s };
 }
 
-function pose(group: AnimationGroup | null): void {
+function poseAt(group: AnimationGroup | null, fraction: number): void {
   if (!group) return;
+  // start() ignores a group that is already started, so a second pose would sample the first frame.
+  group.stop();
   group.start(false, 1, group.from, group.to, false);
-  const mid = group.from + (group.to - group.from) * 0.35;
-  group.goToFrame(mid);
+  const frame = group.from + (group.to - group.from) * fraction;
+  group.goToFrame(frame);
   group.pause();
 }
 
 function bakeParts(scene: Scene, root: TransformNode, meshes: Mesh[]): BakedPart[] {
-  for (const sk of meshes.map((m) => m.skeleton).filter((s): s is Skeleton => !!s)) {
-    sk.computeAbsoluteTransforms();
+  const seen = new Set<Skeleton>();
+  for (const mesh of meshes) {
+    const sk = mesh.skeleton;
+    if (!sk || seen.has(sk)) continue;
+    seen.add(sk);
+    // glTF clips write the linked nodes. prepare() copies those onto the bones.
+    // Without a forced prepare, both impostor frames stay on the cached bind pose.
+    sk._markAsDirty();
+    sk.prepare(true);
   }
   const parts: BakedPart[] = [];
   for (const mesh of meshes) {
@@ -727,7 +758,7 @@ export class Roster {
     actor.index = -1;
     fadeNode(actor.holder, 1);
     showNode(actor.holder);
-    this.play(actor, "death", false);
+    this.play(actor, "death", false, 1);
     this.boostEyes(actor, KIND_MODEL[d.kind].mul >= 4);
     this.corpses.push(actor);
   }
@@ -744,6 +775,18 @@ export class Roster {
     const actor = this.assigned.get(index);
     if (!actor) return [];
     return actor.holder.getChildMeshes(false);
+  }
+
+  clipSample(): { clip: string; playing: number; actors: number; pools: string } {
+    let playing = 0;
+    const clips: string[] = [];
+    for (const actor of this.assigned.values()) {
+      if (actor.current?.isPlaying) playing++;
+      if (clips.length < 6 && actor.clip) clips.push(actor.clip);
+    }
+    const pools: string[] = [];
+    for (const [k, p] of this.pools) pools.push(`${k}:${p.actors.length}/${p.free.length}${p.failed ? "!" : ""}`);
+    return { clip: clips.join(","), playing, actors: this.assigned.size, pools: pools.join(" ") };
   }
 
   update(dt: number, sim: Sim, moving: boolean): void {
@@ -845,6 +888,7 @@ export class Roster {
       actors: [],
       free: [],
       baked: [],
+      bakedAlt: [],
       instances: [],
       instUsed: 0,
       scaling: new Vector3(1, 1, 1),
@@ -857,15 +901,9 @@ export class Roster {
       const result = await SceneLoader.ImportMeshAsync("", "/assets/models/", spec.file, this.scene);
       const root = (result.meshes.find((m) => m.name === "__root__") ?? result.transformNodes.find((t) => t.name === "__root__") ?? result.meshes[0]) as TransformNode;
       const meshes = solidMeshes(result.meshes);
+      for (const g of result.animationGroups) g.stop();
       normalize(root, meshes, spec.height);
       tintEnemy(meshes, spec.tint, spec.eyes);
-      for (const g of result.animationGroups) g.stop();
-      const walk = matchGroup(result.animationGroups, spec.clips.run.length ? spec.clips.run : spec.clips.idle);
-      pose(walk);
-      pool.scaling.copyFrom(root.scaling);
-      pool.position.copyFrom(root.position);
-      pool.rotation = root.rotationQuaternion ? root.rotationQuaternion.clone() : Quaternion.FromEulerAngles(root.rotation.x, root.rotation.y, root.rotation.z);
-      pool.baked = bakeParts(this.scene, root, meshes);
       const container = packContainer(this.scene, result);
       for (let i = 0; i < spec.prewarm; i++) {
         const actor = this.spawnActor(container, spec, key);
@@ -874,6 +912,18 @@ export class Roster {
           pool.free.push(actor);
         }
       }
+      const idle = matchGroup(result.animationGroups, spec.clips.idle);
+      poseAt(idle, 0.5);
+      normalize(root, meshes, spec.height);
+      const walk = matchGroup(result.animationGroups, spec.clips.walk ?? spec.clips.run);
+      poseAt(walk, 0.18);
+      pool.scaling.copyFrom(root.scaling);
+      pool.position.copyFrom(root.position);
+      pool.rotation = root.rotationQuaternion ? root.rotationQuaternion.clone() : Quaternion.FromEulerAngles(root.rotation.x, root.rotation.y, root.rotation.z);
+      pool.baked = bakeParts(this.scene, root, meshes);
+      poseAt(walk, 0.62);
+      pool.bakedAlt = bakeParts(this.scene, root, meshes);
+      for (const g of result.animationGroups) g.stop();
       hideNode(root);
     } catch (err) {
       console.error("model failed", spec.url, err);
@@ -898,6 +948,7 @@ export class Roster {
     for (const g of entries.animationGroups) g.stop();
     const groups: Actor["groups"] = {
       idle: matchGroup(entries.animationGroups, spec.clips.idle) ?? undefined,
+      walk: matchGroup(entries.animationGroups, spec.clips.walk ?? spec.clips.run) ?? undefined,
       run: matchGroup(entries.animationGroups, spec.clips.run) ?? undefined,
       shoot: matchGroup(entries.animationGroups, spec.clips.shoot) ?? undefined,
       attack: matchGroup(entries.animationGroups, spec.clips.attack) ?? undefined,
@@ -906,7 +957,7 @@ export class Roster {
     };
     holder.setEnabled(false);
     for (const m of holder.getChildMeshes(false)) m.isPickable = false;
-    return { holder, groups, clip: "", current: null, index: -1, corpse: false, corpseT: 0, model, eyed: false, lit: false };
+    return { holder, groups, clip: "", current: null, index: -1, corpse: false, corpseT: 0, model, eyed: false, lit: false, lastX: 0, lastZ: 0, lastT: 0 };
   }
 
   private applyMarine(): void {
@@ -1014,7 +1065,7 @@ export class Roster {
     for (const e of sim.enemies) {
       if (!e.alive) continue;
       holder.setEnabled(true);
-      holder.position.set(e.x, KIND_MODEL[e.kind].hover, e.z);
+      holder.position.set(e.x, feetY(e.kind, sim.time, 0), e.z);
       holder.rotation.y = e.yaw;
       holder.scaling.setAll(Math.max(0.6, e.r * 1.4) * KIND_MODEL[e.kind].mul);
       shown = true;
@@ -1056,6 +1107,7 @@ export class Roster {
       if (!actor) continue;
       actor.index = idx;
       actor.corpse = false;
+      actor.lastT = 0;
       this.assigned.set(idx, actor);
     }
 
@@ -1070,9 +1122,13 @@ export class Roster {
         continue;
       }
       const slot = this.takeInstance(pool);
-      slot.holder.position.set(e.x, info.hover, e.z);
+      slot.holder.position.set(e.x, feetY(e.kind, sim.time, i), e.z);
       slot.holder.rotation.y = e.yaw;
       slot.holder.scaling.setAll(info.mul * (1 + e.flash * 0.08));
+      const stepping = e.stagger <= 0 && !e.glory && e.slamT <= 0 && slot.alt.length > 0;
+      const pass = stepping && Math.sin(sim.time * Math.max(1.4, e.speed) * 2.4 + i) > 0;
+      for (const m of slot.parts) m.setEnabled(!pass);
+      for (const m of slot.alt) m.setEnabled(pass);
       showNode(slot.holder);
     }
     for (const pool of this.pools.values()) {
@@ -1083,7 +1139,7 @@ export class Roster {
       const e = sim.enemies[idx];
       if (!e?.alive) continue;
       const info = KIND_MODEL[e.kind];
-      actor.holder.position.set(e.x, info.hover, e.z);
+      actor.holder.position.set(e.x, feetY(e.kind, sim.time, idx), e.z);
       actor.holder.rotation.y = e.yaw;
       actor.holder.scaling.setAll(info.mul * (1 + e.flash * 0.06));
       showNode(actor.holder);
@@ -1146,31 +1202,65 @@ export class Roster {
     if (actor.corpse) return;
     this.paintFlash(actor, e.flash > 0.02);
     const d = Math.hypot(sim.x - e.x, sim.z - e.z);
-    if (e.glory || e.stagger > 0 || ((e.kind === "carapace" || e.kind === "maw") && e.slamT > 0.05)) {
-      this.play(actor, actor.groups.hit ? "hit" : "idle", !actor.groups.hit);
+    const span = Math.max(1 / 120, sim.time - actor.lastT);
+    const vel = actor.lastT > 0 ? Math.hypot(e.x - actor.lastX, e.z - actor.lastZ) / span : e.speed;
+    actor.lastX = e.x;
+    actor.lastZ = e.z;
+    actor.lastT = sim.time;
+    if (e.glory || e.stagger > 0) {
+      this.play(actor, "idle", true, 1);
       return;
     }
-    let attack = false;
-    if (e.kind === "spitter") attack = e.atkCd > 2.75 && d < 16;
-    else if (e.kind === "reaver") attack = e.chargeT > 0;
-    else if (e.kind === "maw") attack = e.atkCd > 2.15;
-    else attack = d < e.r + 1.5;
-    if (attack) this.play(actor, actor.groups.attack ? "attack" : "run", false);
-    else if (e.flash > 0.07 && actor.groups.hit) this.play(actor, "hit", false);
-    else this.play(actor, "run", true);
+    if ((e.kind === "carapace" || e.kind === "maw") && e.slamT > 0.05) {
+      this.play(actor, "attack", false, 1);
+      return;
+    }
+    const striking =
+      e.kind === "spitter"
+        ? e.atkCd > 2.75 && d < 16
+        : e.kind === "reaver"
+          ? e.chargeT > 0
+          : e.kind === "maw"
+            ? e.atkCd > 2.15 && e.chargeT <= 0
+            : false;
+    if (striking) {
+      this.play(actor, e.kind === "reaver" ? "shoot" : "attack", false, 1);
+      return;
+    }
+    // A moving body keeps its gait. The bite only plays once they have planted.
+    if (vel < 0.85 && d < e.r + 0.85 && e.kind !== "spitter") {
+      this.play(actor, "attack", true, 1);
+      return;
+    }
+    const spd = e.speed * (e.slow > 0 ? 0.62 : 1) * (e.kind === "maw" && e.chargeT > 0 ? 1.35 : 1);
+    if (spd < 0.2 || vel < 0.2) {
+      this.play(actor, "idle", true, 1);
+      return;
+    }
+    const gait = GAIT[actor.model] ?? { walk: 2.4, run: 4, split: 3 };
+    const useRun = (e.kind === "maw" && e.chargeT > 0) || spd >= gait.split;
+    const ref = Math.max(0.4, useRun ? gait.run : gait.walk);
+    const rate = Math.max(0.55, Math.min(1.8, spd / ref));
+    this.play(actor, useRun ? "run" : "walk", true, rate);
   }
 
-  private play(actor: Actor, key: ClipKey, loop: boolean): void {
-    const group = actor.groups[key] ?? actor.groups.run ?? actor.groups.idle ?? null;
+  private play(actor: Actor, key: ClipKey, loop: boolean, rate: number): void {
+    const group = actor.groups[key] ?? actor.groups.run ?? actor.groups.walk ?? actor.groups.idle ?? null;
     if (!group) return;
-    const resolved: ClipKey = actor.groups[key] ? key : actor.groups.run ? "run" : "idle";
-    const rate = (resolved === "run" ? 1.1 : 1) * this.timeScale;
+    const resolved: ClipKey = actor.groups[key]
+      ? key
+      : actor.groups.run
+        ? "run"
+        : actor.groups.walk
+          ? "walk"
+          : "idle";
+    const scaled = Math.max(0.05, rate) * this.timeScale;
     if (actor.clip === resolved && group.isPlaying) {
-      group.speedRatio = rate;
+      group.speedRatio = scaled;
       return;
     }
     actor.current?.stop();
-    group.start(loop, rate);
+    group.start(loop, scaled);
     actor.current = group;
     actor.clip = resolved;
   }
@@ -1181,6 +1271,7 @@ export class Roster {
     actor.current = null;
     actor.index = -1;
     actor.corpse = false;
+    actor.lastT = 0;
     fadeNode(actor.holder, 1);
     hideNode(actor.holder);
     this.pools.get(actor.model)?.free.push(actor);
@@ -1196,16 +1287,19 @@ export class Roster {
       inner.position.copyFrom(pool.position);
       inner.rotationQuaternion = pool.rotation.clone();
       const parts: InstancedMesh[] = [];
-      for (const part of pool.baked) {
+      const alt: InstancedMesh[] = [];
+      const make = (part: BakedPart, bucket: InstancedMesh[]) => {
         const inst = part.mesh.createInstance(part.mesh.name + "_i");
         inst.parent = inner;
         inst.position.copyFrom(part.p);
         inst.rotationQuaternion = part.q.clone();
         inst.scaling.copyFrom(part.s);
         inst.isPickable = false;
-        parts.push(inst);
-      }
-      slot = { holder, parts };
+        bucket.push(inst);
+      };
+      for (const part of pool.baked) make(part, parts);
+      for (const part of pool.bakedAlt) make(part, alt);
+      slot = { holder, parts, alt };
       pool.instances.push(slot);
     }
     pool.instUsed++;
