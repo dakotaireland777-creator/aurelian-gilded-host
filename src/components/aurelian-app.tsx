@@ -4,6 +4,7 @@ import {
   CLASSES,
   COLORS,
   classById,
+  lockText,
   dogmaById,
   type CardOffer,
   type ClassId,
@@ -13,6 +14,7 @@ import type { AurelianHost, DeathReport, TouchState } from "@/game/host";
 import type { CreditLine } from "@/game/cast";
 import type { HudSnap } from "@/game/sim";
 import { buyUpgrade, loadSave, grantRun, noteBest, setColor, setLastClass, type SaveData, defaultSave } from "@/game/save";
+import { loadMix, type AudioProgress, type Mix } from "@/game/audio";
 
 type Phase = "select" | "play" | "level" | "dead" | "pause";
 
@@ -42,6 +44,14 @@ const EMPTY_HUD: HudSnap = {
   bossMax: 1,
   hint: false,
   running: false,
+  shield: 100,
+  shieldLock: false,
+  glory: false,
+  countdown: 0,
+  summary: null,
+  time: 0,
+  damageTaken: 0,
+  bestCombo: 0,
 };
 
 export function AurelianApp() {
@@ -70,6 +80,8 @@ export function AurelianApp() {
   const [coarse, setCoarse] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [credits, setCredits] = useState<CreditLine[]>([]);
+  const [audio, setAudio] = useState<AudioProgress>({ loaded: 0, total: 1, ready: false });
+  const [mix, setMix] = useState<Mix>(() => loadMix());
   const [showFps, setShowFps] = useState(false);
   const [fps, setFps] = useState(0);
   const showFpsRef = useRef(false);
@@ -120,6 +132,7 @@ export function AurelianApp() {
             setPhase("dead");
           },
           onCredits: (lines) => setCredits(lines),
+          onAudio: (p) => setAudio(p),
         });
         host.preview(loaded.colors[startClass]);
         host.showClass(startClass);
@@ -134,9 +147,13 @@ export function AurelianApp() {
         showFpsRef.current = !showFpsRef.current;
         setShowFps(showFpsRef.current);
         if (showFpsRef.current) setFps(Math.round(hostRef.current?.fps() ?? 0));
-      } else if (phaseRef.current === "level" && (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3")) {
+      } else if (phaseRef.current === "level" && /^Digit[123]$|^Numpad[123]$/.test(e.code)) {
         e.preventDefault();
-        pick(Number(e.code.slice(5)) - 1);
+        const n = e.code.startsWith("Numpad") ? Number(e.code.slice(6)) : Number(e.code.slice(5));
+        pick(n - 1);
+      } else if (e.code === "Enter" && phaseRef.current === "play" && hostRef.current?.sim.summary) {
+        e.preventDefault();
+        hostRef.current.continueWave();
       } else if (e.code === "Escape" && phaseRef.current === "play") {
         hostRef.current?.setPaused(true);
         setPhase("pause");
@@ -227,11 +244,32 @@ export function AurelianApp() {
 
       {phase === "level" ? <LevelUp cards={cards} onPick={pick} /> : null}
 
+      {phase === "play" && hud.countdown > 0 ? (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+          <p className="font-display text-7xl text-gold">{Math.ceil(hud.countdown)}</p>
+        </div>
+      ) : null}
+
+      {phase === "play" && hud.summary ? (
+        <WaveSummary
+          card={hud.summary}
+          onContinue={() => hostRef.current?.continueWave()}
+        />
+      ) : null}
+
       {phase === "pause" ? (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-bg/70 p-4">
           <div className="panel w-full max-w-md p-6 text-center">
             <p className="font-display text-2xl text-gold">Hold the line</p>
             <p className="mt-2 text-muted">The brood waits. So does the oath.</p>
+            <MixSliders
+              mix={mix}
+              onChange={(partial) => {
+                const next = { ...mix, ...partial };
+                setMix(next);
+                hostRef.current?.setMix(next);
+              }}
+            />
             <button
               className="mt-6 min-h-11 w-full bg-gold px-4 py-3 font-display text-bg"
               onClick={() => {
@@ -271,6 +309,25 @@ export function AurelianApp() {
           lines={credits}
           onClose={() => setCreditsOpen(false)}
         />
+      ) : null}
+
+      {!audio.ready ? (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-bg/85 p-6">
+          <div className="w-full max-w-md">
+            <p className="text-xs tracking-widest text-cobalt uppercase">CC0</p>
+            <h2 className="font-display text-2xl text-gold">Raising the hymn</h2>
+            <p className="mt-2 text-sm text-muted">Loading the recorded bank. Nothing is synthesized.</p>
+            <div className="mt-4 h-2 w-full bg-border">
+              <div
+                className="h-full bg-gold"
+                style={{ width: `${Math.round((audio.loaded / Math.max(1, audio.total)) * 100)}%` }}
+              />
+            </div>
+            <p className="mt-2 text-xs text-muted">
+              {audio.loaded} / {audio.total}
+            </p>
+          </div>
+        </div>
       ) : null}
     </main>
   );
@@ -325,7 +382,7 @@ function SelectChrome({
                   >
                     <span className="flex items-baseline justify-between gap-2">
                       <span className="font-display text-lg">{c.name}</span>
-                      <span className="text-xs text-muted">{open ? "Sworn" : `${c.unlock} marks`}</span>
+                      <span className="text-xs text-muted">{open ? "Sworn" : lockText(c.id)}</span>
                     </span>
                     <span className="mt-1 block text-sm text-muted">{c.epithet}</span>
                   </button>
@@ -392,13 +449,13 @@ function SelectChrome({
           onClick={onDeploy}
           className="min-h-12 w-full max-w-md bg-gold px-6 py-3 font-display text-lg text-bg disabled:bg-surface disabled:text-muted"
         >
-          {locked ? `Locked — ${def.unlock} marks earned` : "Deploy"}
+          {locked ? `Locked — ${lockText(classId)}` : "Deploy"}
         </button>
         <button onClick={onCredits} className="min-h-11 text-sm text-cobalt underline-offset-2 hover:underline">
           Credits
         </button>
         <p className="text-center text-xs text-muted">
-          WASD moves on the screen. Mouse aims. Hold left click. Right click shields. Space bash. E banner. Q Last Stand. F oath. F3 fps.
+          WASD moves on the screen. Mouse aims. Hold left click to fire. Right click raises the shield. Left click while shielding bashes. Space bash. E banner. Q Last Stand. F glory kill or oath. F3 fps.
         </p>
       </footer>
     </div>
@@ -457,7 +514,7 @@ function Hud({
       <div>
         {snap.hint ? (
           <p className="mb-2 text-center text-xs text-muted">
-            Screen-relative march. Aim with the mouse. The standard heals inside its ring.
+            Screen-relative march. Aim with the mouse. Shield faces the cursor. The standard heals inside its ring.
           </p>
         ) : null}
         <div className="mb-2 h-1.5 bg-surface">
@@ -474,9 +531,20 @@ function Hud({
                 />
               ) : null}
             </div>
+            <div className="mt-1 h-1.5 bg-surface">
+              <div
+                className="h-full"
+                style={{
+                  width: `${Math.max(0, Math.min(100, snap.shield))}%`,
+                  background: snap.shieldLock ? "#c4493a" : "#7eb6ff",
+                }}
+              />
+            </div>
             <p className="mt-1 text-xs text-muted">
               Vigor {Math.ceil(snap.hp)}/{Math.ceil(snap.maxHp)}
               {snap.blocking ? " · shield raised" : ""}
+              {snap.shieldLock ? " · shield broken" : ""}
+              {snap.glory ? " · F to execute" : ""}
               {snap.ultActive ? " · Last Stand" : ""}
               {snap.oathActive ? ` · ${snap.oathName}` : ""}
             </p>
@@ -540,10 +608,14 @@ function LevelUp({ cards, onPick }: { cards: CardOffer[]; onPick: (i: number) =>
             <button
               key={`${card.ref}-${i}`}
               onClick={() => onPick(i)}
-              className={`panel min-h-44 p-4 text-left ${rarityClass(card.rarity)}`}
+              className="panel min-h-44 border-2 p-4 text-left"
+              style={{ borderColor: rarityHex(card.rarity), borderWidth: 2 }}
             >
               <span className="flex items-center justify-between text-xs tracking-widest uppercase">
-                <span>{card.rarity}</span>
+                <span className="flex items-center gap-2">
+                  {card.kind === "weapon" ? <Swords className="size-4" /> : <Shield className="size-4" />}
+                  {card.rarity}
+                </span>
                 <span className="font-display text-lg">{i + 1}</span>
               </span>
               <span className="mt-3 block font-display text-xl text-fg">{card.title}</span>
@@ -557,11 +629,95 @@ function LevelUp({ cards, onPick }: { cards: CardOffer[]; onPick: (i: number) =>
   );
 }
 
-function rarityClass(rarity: CardOffer["rarity"]): string {
-  if (rarity === "relic") return "border-ichor";
-  if (rarity === "sacred") return "border-gold";
-  if (rarity === "rare") return "border-cobalt";
-  return "border-border";
+function MixSliders({ mix, onChange }: { mix: Mix; onChange: (partial: Partial<Mix>) => void }) {
+  return (
+    <div className="mt-5 flex flex-col gap-3 text-left text-xs tracking-widest text-muted uppercase">
+      <label>
+        Music
+        <input
+          className="mt-1 block w-full accent-[#d4a017]"
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={mix.music}
+          onChange={(e) => onChange({ music: Number(e.target.value) })}
+        />
+      </label>
+      <label>
+        SFX
+        <input
+          className="mt-1 block w-full accent-[#d4a017]"
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={mix.sfx}
+          onChange={(e) => onChange({ sfx: Number(e.target.value) })}
+        />
+      </label>
+      <label>
+        Voice
+        <input
+          className="mt-1 block w-full accent-[#d4a017]"
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={mix.voice}
+          onChange={(e) => onChange({ voice: Number(e.target.value) })}
+        />
+      </label>
+    </div>
+  );
+}
+
+function rarityHex(rarity: CardOffer["rarity"]): string {
+  if (rarity === "relic") return "#d4b06a";
+  if (rarity === "sacred") return "#b07cff";
+  if (rarity === "rare") return "#7eadd8";
+  return "#8a8478";
+}
+
+function clock(t: number): string {
+  const s = Math.max(0, Math.floor(t));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function WaveSummary({ card, onContinue }: { card: NonNullable<HudSnap["summary"]>; onContinue: () => void }) {
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-bg/75 p-4">
+      <div className="panel w-full max-w-lg p-6 text-center">
+        <p className="text-xs tracking-widest text-cobalt uppercase">Wave {card.wave} holds</p>
+        <h2 className="mt-1 font-display text-3xl text-gold">The nave is quiet</h2>
+        <dl className="mt-4 grid grid-cols-2 gap-3 text-left text-sm">
+          <div className="border border-border p-3">
+            <dt className="text-muted">Kills</dt>
+            <dd className="font-display text-2xl">{card.kills}</dd>
+          </div>
+          <div className="border border-border p-3">
+            <dt className="text-muted">Damage taken</dt>
+            <dd className="font-display text-2xl">{card.damage}</dd>
+          </div>
+          <div className="border border-border p-3">
+            <dt className="text-muted">Score</dt>
+            <dd className="font-display text-2xl">{card.score}</dd>
+          </div>
+          <div className="border border-border p-3">
+            <dt className="text-muted">Time</dt>
+            <dd className="font-display text-2xl">{clock(card.time)}</dd>
+          </div>
+          <div className="col-span-2 border border-border p-3">
+            <dt className="text-muted">Best combo</dt>
+            <dd className="font-display text-2xl text-gold">x{card.bestCombo}</dd>
+          </div>
+        </dl>
+        <button onClick={onContinue} className="mt-5 min-h-12 w-full bg-gold px-4 py-3 font-display text-lg text-bg">
+          Continue
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function DeathScreen({
@@ -602,12 +758,29 @@ function DeathScreen({
             <dt className="text-muted">Marks earned</dt>
             <dd className="font-display text-2xl text-gold">+{earned}</dd>
           </div>
+          <div className="border border-border p-3">
+            <dt className="text-muted">Time</dt>
+            <dd className="font-display text-2xl">{clock(report.time)}</dd>
+          </div>
+          <div className="border border-border p-3">
+            <dt className="text-muted">Damage taken</dt>
+            <dd className="font-display text-2xl">{report.damageTaken}</dd>
+          </div>
+          <div className="col-span-2 border border-border p-3">
+            <dt className="text-muted">Best combo</dt>
+            <dd className="font-display text-2xl">x{report.bestCombo}</dd>
+          </div>
         </dl>
         <p className="mt-3 text-sm text-muted">
           {report.kills} torn. Verse {report.level}. Purse {marks}.
           {report.dogmas.length ? ` Dogmas: ${report.dogmas.map((id) => dogmaById(id).name).join(", ")}.` : ""}
         </p>
-        <CreditsList lines={credits} compact />
+        <p className="mt-3 text-left text-xs text-muted">
+          Sounds: Warfork CC0 weapon/player/announcer sounds, Kenney impact and sci-fi audio, rubberduck 80 CC0 creature SFX, plinkfx, Red Eclipse ambience; music: Kistol, nene, Centurion_of_war and others via OpenGameArt, CC0.
+        </p>
+        <div className="mt-2 max-h-40 overflow-y-auto">
+          <CreditsList lines={credits} />
+        </div>
         {failed.length ? (
           <p className="mt-2 text-left text-xs text-ichor">Failed to load: {failed.map((c) => c.url).join(" · ")}</p>
         ) : null}
@@ -632,7 +805,9 @@ function CreditsPanel({ lines, onClose }: { lines: CreditLine[]; onClose: () => 
             Close
           </button>
         </div>
-        <p className="mt-2 text-sm text-muted">Marines and props by Quaternius. Stone, night sky, and the powder casks by Poly Haven. Particles by Kenney. Loaded from the project if the original host blocks the browser.</p>
+        <p className="mt-2 text-sm text-muted">
+          Marines and props by Quaternius. Stone, night sky, and the powder casks by Poly Haven. Particles by Kenney. Sounds: Warfork CC0 weapon/player/announcer sounds, Kenney impact and sci-fi audio, rubberduck 80 CC0 creature SFX, plinkfx, Red Eclipse ambience; music: Kistol, nene, Centurion_of_war and others via OpenGameArt, CC0. Loaded from the project if the original host blocks the browser.
+        </p>
         <CreditsList lines={lines} />
       </div>
     </div>

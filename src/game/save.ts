@@ -10,6 +10,7 @@ export interface SaveData {
   colors: Record<ClassId, ColorId>;
   lastClass: ClassId;
   hymnUrl: string;
+  runs: number;
 }
 
 const KEY = "aurelian-gilded-host-v1";
@@ -25,6 +26,7 @@ export function defaultSave(): SaveData {
     colors: { bulwark: "aureate", assault: "aureate", heavy: "aureate", sniper: "aureate" },
     lastClass: "bulwark",
     hymnUrl: "",
+    runs: 0,
   };
 }
 
@@ -58,9 +60,9 @@ export function writeSave(save: SaveData): void {
 
 export function refreshUnlocks(save: SaveData): SaveData {
   const unlocked = { ...save.unlocked, bulwark: true };
-  for (const c of CLASSES) {
-    if (save.marksEarned >= c.unlock) unlocked[c.id] = true;
-  }
+  if (save.runs >= 2 || save.marksEarned >= 1500) unlocked.assault = true;
+  if (save.runs >= 4) unlocked.heavy = true;
+  if (save.runs >= 6) unlocked.sniper = true;
   return { ...save, unlocked };
 }
 
@@ -71,6 +73,7 @@ export function grantRun(save: SaveData, score: number, wave: number): { save: S
     marks: save.marks + earned,
     marksEarned: save.marksEarned + earned,
     bestScore: Math.max(save.bestScore, score),
+    runs: save.runs + 1,
   };
   next = refreshUnlocks(next);
   writeSave(next);

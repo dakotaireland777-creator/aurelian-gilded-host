@@ -16,6 +16,7 @@ import { Sim, type HudSnap, type InputFrame } from "./sim";
 import { Atmosphere } from "./atmosphere";
 import { Nave, lowGpu } from "./nave";
 import { Roster, type CreditLine } from "./cast";
+import { Soundscape, type AudioProgress, type Mix } from "./audio";
 
 export interface DeathReport {
   score: number;
@@ -23,6 +24,9 @@ export interface DeathReport {
   kills: number;
   level: number;
   dogmas: string[];
+  time: number;
+  damageTaken: number;
+  bestCombo: number;
 }
 
 export interface HostCallbacks {
@@ -30,6 +34,7 @@ export interface HostCallbacks {
   onOffer: (cards: CardOffer[]) => void;
   onDeath: (report: DeathReport) => void;
   onCredits?: (lines: CreditLine[]) => void;
+  onAudio?: (p: AudioProgress) => void;
 }
 
 export interface TouchState {
@@ -91,6 +96,9 @@ declare global {
       choose: (i: number) => void;
       ready: () => boolean;
       credits: () => CreditLine[];
+      audio: () => { ready: boolean; loaded: number; total: number; failed: string[]; ctx: string; slots: number; layer: string; peak: number };
+      setPaused: (v: boolean) => void;
+      setMix: (partial: Partial<Mix>) => void;
     };
   }
 }
@@ -105,6 +113,7 @@ export class AurelianHost {
   private readonly atmo: Atmosphere;
   private readonly roster: Roster;
   private readonly nave: Nave;
+  private readonly sound: Soundscape;
   private readonly highlight: HighlightLayer;
   private highlighted: Mesh[] = [];
 
@@ -148,7 +157,17 @@ export class AurelianHost {
   private trim!: StandardMaterial;
   private cloth!: StandardMaterial;
   private glow!: StandardMaterial;
+  private gemMat!: StandardMaterial;
   private shield!: Mesh;
+  private shieldEnergyMat!: StandardMaterial;
+  private shieldInner!: Mesh;
+  private gloryRings: Mesh[] = [];
+  private tellRings: Mesh[] = [];
+  private floatRoot: HTMLDivElement | null = null;
+  private floaters: { el: HTMLDivElement; x: number; z: number; y: number; life: number }[] = [];
+  private floaterPool: HTMLDivElement[] = [];
+  private gloryHl!: HighlightLayer;
+  private gloryOn: Mesh[] = [];
   private swingArc!: Mesh;
   private ring!: Mesh;
   private bannerRoot!: TransformNode;
@@ -212,11 +231,19 @@ export class AurelianHost {
     this.atmo = new Atmosphere(this.scene, this.camera);
     this.roster = new Roster(this.scene, () => this.publishCredits());
     this.nave = new Nave(this.scene, () => this.publishCredits());
+    this.sound = new Soundscape(() => this.publishCredits());
+    void this.sound.preload((p) => this.cb.onAudio?.(p));
     this.highlight = new HighlightLayer("playerglow", this.scene);
     this.highlight.blurHorizontalSize = 0.6;
     this.highlight.blurVerticalSize = 0.6;
     this.highlight.outerGlow = true;
     this.highlight.innerGlow = true;
+    this.gloryHl = new HighlightLayer("glory", this.scene);
+    this.gloryHl.innerGlow = false;
+    this.gloryHl.outerGlow = true;
+    this.floatRoot = document.createElement("div");
+    this.floatRoot.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:16";
+    canvas.parentElement?.appendChild(this.floatRoot);
 
     this.buildProps();
     this.buildPools();
@@ -243,6 +270,7 @@ export class AurelianHost {
       this.blockBtn = false;
     };
     this.onPointerDown = (e) => {
+      this.sound.resume();
       if (e.button === 0) this.fireBtn = true;
       if (e.button === 2) {
         this.blockBtn = true;
@@ -292,6 +320,9 @@ export class AurelianHost {
       choose: (i) => this.choose(i),
       ready: () => this.roster.isReady(),
       credits: () => this.credits(),
+      audio: () => this.sound.status(),
+      setPaused: (v: boolean) => this.setPaused(v),
+      setMix: (partial: Partial<Mix>) => this.setMix(partial),
     };
 
     this.engine.runRenderLoop(() => {
@@ -307,6 +338,7 @@ export class AurelianHost {
 
   setPaused(v: boolean): void {
     this.paused = v;
+    this.sound.setPaused(v);
     if (!v) this.bashLatch = false;
   }
 
@@ -340,7 +372,12 @@ export class AurelianHost {
     this.focusX = 0;
     this.focusZ = 0;
     this.playHymn(hymnUrl);
+    this.sound.resume();
     this.cb.onHud(this.sim.snap());
+  }
+
+  continueWave(): void {
+    this.sim.continueWave();
   }
 
   choose(index: number): boolean {
@@ -372,6 +409,8 @@ export class AurelianHost {
     if (window.__controlsTest) delete window.__controlsTest;
     if (window.__aurelian) delete window.__aurelian;
     this.hymn?.pause();
+    this.floatRoot?.remove();
+    this.sound.dispose();
     this.nave.dispose();
     this.atmo.dispose();
     this.roster.dispose();
@@ -386,7 +425,15 @@ export class AurelianHost {
 
   credits(): CreditLine[] {
     this.roster.markTextureFailures(this.atmo.failures);
-    return [...this.roster.creditLines(), ...this.nave.lines(), ...this.atmo.lines()];
+    return [...this.roster.creditLines(), ...this.nave.lines(), ...this.atmo.lines(), ...this.sound.lines()];
+  }
+
+  mix(): Mix {
+    return this.sound.getMix();
+  }
+
+  setMix(partial: Partial<Mix>): void {
+    this.sound.setMix(partial);
   }
 
   private publishCredits(): void {
@@ -477,7 +524,7 @@ export class AurelianHost {
     const dt = Math.min(0.05, this.engine.getDeltaTime() / 1000);
     this.placeCamera(dt);
     const input = this.sample();
-    if (this.sim.running && !this.sim.dead && !this.sim.offer && !this.paused) {
+    if (this.sim.running && !this.sim.dead && !this.paused && !this.sim.offer && !this.sim.summary) {
       this.acc += dt;
       let guard = 0;
       let first = true;
@@ -492,10 +539,14 @@ export class AurelianHost {
         guard++;
       }
     }
+    const scene = this.scene as Scene & { animationTimeScale?: number };
+    scene.animationTimeScale = this.sim.timeScale;
+    this.roster.setTimeScale(this.sim.timeScale);
     this.syncWorld(dt);
     this.placeCamera(dt);
     this.hudClock += dt;
-    if (this.hudClock > 0.12) {
+    const urgent = this.sim.countdown > 0 || this.sim.summary != null;
+    if (urgent || this.hudClock > 0.12) {
       this.hudClock = 0;
       this.cb.onHud(this.sim.snap());
     }
@@ -511,17 +562,21 @@ export class AurelianHost {
         kills: this.sim.kills,
         level: this.sim.level,
         dogmas: this.sim.dogmas.slice(),
+        time: this.sim.time,
+        damageTaken: Math.round(this.sim.damageTaken),
+        bestCombo: this.sim.bestCombo,
       });
     }
   }
 
   private consumeJuice(): void {
-    for (const h of this.sim.hits) this.atmo.splatter(h.x, h.z, false);
+    for (const h of this.sim.hits) this.atmo.splatter(h.x, h.z, h.big, h.nx, h.nz);
     for (const d of this.sim.deaths) {
       this.atmo.splatter(d.x, d.z, true);
       this.atmo.pool(d.x, d.z);
       this.roster.noteDeath(d);
     }
+    for (const n of this.sim.nums) this.spawnFloater(n.x, n.z, n.text, n.kind);
     if (this.sim.muzzleT > 0.02) {
       const m = this.roster.muzzleWorld();
       this.atmo.flash(m.x, m.y, m.z);
@@ -536,26 +591,40 @@ export class AurelianHost {
       puff.mesh.setEnabled(true);
       puff.mesh.material = b.friendly ? this.glow : this.booms[0]!.mesh.material;
     }
+    for (const c of this.sim.ear) {
+      this.sound.hear(c.k, c.tag, c.n ?? 1);
+      if (c.k === "parry") this.atmo.flash(this.sim.x, 1.3, this.sim.z);
+    }
     if (this.sim.shake > this.shakeAmp) this.shakeAmp = this.sim.shake;
   }
 
   private syncWorld(dt: number): void {
-    const moving = this.lastSpeed > 0.4 && this.sim.running;
+    const moving =
+      this.lastSpeed > 0.4 && this.sim.running && !this.paused && !this.sim.offer && !this.sim.dead;
     this.roster.update(dt, this.sim, moving);
+    this.sound.follow(this.sim, dt, moving);
     const blocking = this.sim.blocking;
+    const raised = blocking ? 1 : 0.82;
     if (blocking) {
-      this.shield.position.set(-0.15, 1.15, 0.55);
-      this.shield.rotation.set(0.15, -0.2, 0);
-      this.shield.scaling.set(1.05, 1.05, 1);
+      this.shield.position.set(0.05, 1.15, 0.72);
+      this.shield.rotation.set(0.08, 0, 0);
+      this.shield.scaling.set(1.12, 1.12, 1);
     } else {
-      this.shield.position.set(-0.48, 1.2, -0.15);
-      this.shield.rotation.set(0.35, 1.2, 0.15);
-      this.shield.scaling.set(0.82, 0.82, 0.82);
+      this.shield.position.set(-0.48, 1.15, 0.05);
+      this.shield.rotation.set(0.4, 1.15, 0.2);
+      this.shield.scaling.set(0.78, 0.78, 0.78);
     }
+    const pulse = 0.55 + Math.sin(performance.now() / 180) * 0.12;
+    this.shieldEnergyMat.alpha = blocking ? 0.42 + pulse * 0.25 : 0.18;
+    this.shieldEnergyMat.emissiveColor = this.sim.shieldLock > 0 ? new Color3(0.55, 0.12, 0.08) : new Color3(0.35 + pulse * 0.2, 0.62, 1);
+    this.shieldInner.scaling.set(raised, raised, 1);
+    this.syncGlory();
+    this.syncRings();
+    this.syncFloaters(dt);
     this.swingArc.setEnabled(this.sim.swingT > 0);
-    const pulse = 1 + Math.sin(performance.now() / 420) * 0.08;
+    const haloPulse = 1 + Math.sin(performance.now() / 420) * 0.08;
     this.ring.position.set(this.sim.x, 0.04, this.sim.z);
-    this.ring.scaling.set(pulse, pulse, 1);
+    this.ring.scaling.set(haloPulse, haloPulse, 1);
 
     this.syncPool(this.pBullets, this.sim.bullets, 0.55, true);
     this.syncPool(this.eBullets, this.sim.ebullets, this.sim.running ? 1.15 : 0.4, false);
@@ -569,6 +638,8 @@ export class AurelianHost {
       m.setEnabled(true);
       m.position.set(g.x, 0.35 + Math.sin(performance.now() / 200 + i) * 0.08, g.z);
       m.rotation.y += dt * 3;
+      m.scaling.setAll(g.rare ? 1.7 : 1);
+      m.material = g.rare ? this.glow : this.gemMat;
     }
     for (let i = 0; i < this.shockMeshes.length; i++) {
       const s = this.sim.shocks[i];
@@ -650,7 +721,9 @@ export class AurelianHost {
     this.camera.target.set(this.focusX + jx, 0.9, this.focusZ + jz);
     this.camera.alpha = Math.PI / 2;
     this.camera.beta = (35 * Math.PI) / 180;
-    this.camera.radius = this.zoomNow;
+    const gloryZoom = this.sim.gloryT > 0 ? 0.8 : 1;
+    this.camera.radius = this.zoomNow * gloryZoom;
+    this.camera.fov = 0.8 * (1 + Math.max(0, this.sim.fovPunch));
     this.atmo.follow(this.focusX, this.focusZ);
   }
 
@@ -678,17 +751,69 @@ export class AurelianHost {
     const dark = makeMat("darkmetal", this.scene, "#1a1c22", 0.02);
     const pivot = this.roster.pivot;
 
-    this.shield = MeshBuilder.CreateBox("shield", { width: 0.62, height: 0.92, depth: 0.08 }, this.scene);
+    this.shield = MeshBuilder.CreateBox("shield", { width: 0.7, height: 0.92, depth: 0.04 }, this.scene);
     this.shield.parent = pivot;
-    this.shield.material = this.trim;
+    const rimMat = makeMat("shieldRim", this.scene, "#f0c14a", 1);
+    this.shieldEnergyMat = makeMat("shieldEnergy", this.scene, "#7eb6ff", 1);
+    this.shieldEnergyMat.alpha = 0.55;
+    this.shieldEnergyMat.backFaceCulling = false;
+    this.shield.material = this.shieldEnergyMat;
     this.shield.isPickable = false;
-    const boss = MeshBuilder.CreateCylinder("boss", { height: 0.1, diameter: 0.2, tessellation: 8 }, this.scene);
+    const rim = MeshBuilder.CreateTorus("shieldRim", { diameter: 1.22, thickness: 0.075, tessellation: 28 }, this.scene);
+    rim.parent = this.shield;
+    rim.rotation.x = Math.PI / 2;
+    rim.material = rimMat;
+    rim.isPickable = false;
+    const rim2 = MeshBuilder.CreateTorus("shieldRimInner", { diameter: 0.72, thickness: 0.035, tessellation: 22 }, this.scene);
+    rim2.parent = this.shield;
+    rim2.rotation.x = Math.PI / 2;
+    rim2.position.z = 0.03;
+    rim2.material = rimMat;
+    rim2.isPickable = false;
+    this.shieldInner = MeshBuilder.CreatePlane("shieldInner", { width: 0.48, height: 0.62 }, this.scene);
+    this.shieldInner.parent = this.shield;
+    this.shieldInner.position.z = 0.045;
+    this.shieldInner.material = this.shieldEnergyMat;
+    this.shieldInner.isPickable = false;
+    const barV = MeshBuilder.CreateBox("shieldBarV", { width: 0.05, height: 0.7, depth: 0.03 }, this.scene);
+    barV.parent = this.shield;
+    barV.position.z = 0.05;
+    barV.material = rimMat;
+    barV.isPickable = false;
+    const barH = MeshBuilder.CreateBox("shieldBarH", { width: 0.5, height: 0.045, depth: 0.03 }, this.scene);
+    barH.parent = this.shield;
+    barH.position.z = 0.05;
+    barH.material = rimMat;
+    barH.isPickable = false;
+    const boss = MeshBuilder.CreateCylinder("boss", { height: 0.08, diameter: 0.22, tessellation: 10 }, this.scene);
     boss.parent = this.shield;
     boss.rotation.x = Math.PI / 2;
-    boss.position.z = 0.07;
+    boss.position.z = 0.08;
     boss.material = this.plate;
     boss.isPickable = false;
-    this.shield.position.set(-0.48, 1.2, -0.15);
+    this.shield.position.set(-0.48, 1.15, 0.05);
+    const ringMat = makeMat("gloryRing", this.scene, "#ff2a2a", 1);
+    ringMat.alpha = 0.85;
+    ringMat.disableLighting = true;
+    for (let i = 0; i < 8; i++) {
+      const ring = MeshBuilder.CreateTorus(`glory${i}`, { diameter: 1.6, thickness: 0.06, tessellation: 20 }, this.scene);
+      ring.rotation.x = Math.PI / 2;
+      ring.material = ringMat;
+      ring.isPickable = false;
+      ring.setEnabled(false);
+      this.gloryRings.push(ring);
+    }
+    const tellMat = makeMat("tell", this.scene, "#ffb020", 0.8);
+    tellMat.alpha = 0.55;
+    tellMat.disableLighting = true;
+    for (let i = 0; i < 4; i++) {
+      const ring = MeshBuilder.CreateTorus(`tell${i}`, { diameter: 2, thickness: 0.12, tessellation: 24 }, this.scene);
+      ring.rotation.x = Math.PI / 2;
+      ring.material = tellMat;
+      ring.isPickable = false;
+      ring.setEnabled(false);
+      this.tellRings.push(ring);
+    }
 
     this.swingArc = MeshBuilder.CreateBox("arc", { width: 1.5, height: 0.06, depth: 0.28 }, this.scene);
     this.swingArc.parent = pivot;
@@ -743,6 +868,7 @@ export class AurelianHost {
       this.eBullets.push(m);
     }
     const gemMat = makeMat("gem", this.scene, "#e7c56a", 0.8);
+    this.gemMat = gemMat;
     for (let i = 0; i < this.sim.gems.length; i++) {
       const m = MeshBuilder.CreateCylinder(`gem${i}`, { height: 0.28, diameterTop: 0, diameterBottom: 0.16, tessellation: 4 }, this.scene);
       m.material = gemMat;
@@ -768,6 +894,92 @@ export class AurelianHost {
       mesh.isPickable = false;
       mesh.setEnabled(false);
       this.booms.push({ mesh, life: 0, r: 1 });
+    }
+  }
+
+  private syncGlory(): void {
+    for (const mesh of this.gloryOn) this.gloryHl.removeMesh(mesh);
+    this.gloryOn = [];
+    let ring = 0;
+    for (const torus of this.gloryRings) torus.setEnabled(false);
+    for (let i = 0; i < this.sim.enemies.length && ring < this.gloryRings.length; i++) {
+      const e = this.sim.enemies[i]!;
+      if (!e.alive || !e.glory) continue;
+      const torus = this.gloryRings[ring++]!;
+      torus.setEnabled(true);
+      torus.position.set(e.x, 0.08, e.z);
+      const s = Math.max(0.7, e.r);
+      torus.scaling.set(s, s, s);
+      if (this.gloryOn.length > 48) continue;
+      for (const mesh of this.roster.meshesNear(i)) {
+        if (!(mesh instanceof Mesh)) continue;
+        this.gloryHl.addMesh(mesh, new Color3(1, 0.05, 0.04));
+        this.gloryOn.push(mesh);
+        if (this.gloryOn.length > 48) break;
+      }
+    }
+  }
+
+  private syncRings(): void {
+    for (const ring of this.tellRings) ring.setEnabled(false);
+    let n = 0;
+    for (const e of this.sim.enemies) {
+      if (!e.alive || e.slamT <= 0 || n >= this.tellRings.length) continue;
+      if (e.kind !== "carapace" && e.kind !== "maw") continue;
+      const ring = this.tellRings[n++]!;
+      ring.setEnabled(true);
+      const reach = e.kind === "maw" ? 4.6 : 2.2;
+      const k = reach * (1.15 - Math.min(0.85, e.slamT));
+      ring.position.set(e.x, 0.06, e.z);
+      ring.scaling.set(k, k, k);
+    }
+  }
+
+  private spawnFloater(x: number, z: number, text: string, kind: "hit" | "crit" | "hurt"): void {
+    if (!this.floatRoot) return;
+    let el = this.floaterPool.pop();
+    if (!el) {
+      el = document.createElement("div");
+      el.style.cssText = "position:absolute;font:700 15px Barlow,sans-serif;text-shadow:0 1px 2px #000;white-space:nowrap;will-change:transform";
+      this.floatRoot.appendChild(el);
+    }
+    el.textContent = text;
+    el.style.color = kind === "crit" ? "#ffd36a" : kind === "hurt" ? "#ff4d3a" : "#f4efe4";
+    el.style.display = "block";
+    this.floaters.push({ el, x, z, y: 1.6, life: 0.7 });
+    if (this.floaters.length > 36) {
+      const old = this.floaters.shift();
+      if (old) {
+        old.el.style.display = "none";
+        this.floaterPool.push(old.el);
+      }
+    }
+  }
+
+  private syncFloaters(dt: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const vw = this.engine.getRenderWidth();
+    const vh = this.engine.getRenderHeight();
+    const view = this.scene.getTransformMatrix();
+    const viewport = this.camera.viewport.toGlobal(vw, vh);
+    for (let i = this.floaters.length - 1; i >= 0; i--) {
+      const f = this.floaters[i]!;
+      f.life -= dt;
+      f.y += dt * 1.4;
+      if (f.life <= 0) {
+        f.el.style.display = "none";
+        this.floaterPool.push(f.el);
+        this.floaters.splice(i, 1);
+        continue;
+      }
+      const p = Vector3.Project(new Vector3(f.x, f.y, f.z), Matrix.Identity(), view, viewport);
+      if (p.z < 0 || p.z > 1) {
+        f.el.style.display = "none";
+        continue;
+      }
+      f.el.style.display = "block";
+      f.el.style.opacity = String(Math.min(1, f.life / 0.25));
+      f.el.style.transform = `translate(${(p.x / vw) * rect.width}px, ${(p.y / vh) * rect.height}px) translate(-50%, -100%)`;
     }
   }
 }

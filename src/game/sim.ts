@@ -63,6 +63,10 @@ export interface Enemy {
   chargeZ: number;
   burn: number;
   slow: number;
+  stagger: number;
+  glory: boolean;
+  slamT: number;
+  pattern: number;
 }
 
 export interface Bullet {
@@ -89,6 +93,7 @@ export interface Gem {
   x: number;
   z: number;
   v: number;
+  rare: boolean;
 }
 
 export interface Shock {
@@ -114,13 +119,36 @@ export interface DeathEvt {
 export interface HitEvt {
   x: number;
   z: number;
+  nx: number;
+  nz: number;
   kind: EnemyKind;
+  big: boolean;
+}
+export interface NumEvt {
+  x: number;
+  z: number;
+  text: string;
+  kind: "hit" | "crit" | "hurt";
+}
+export interface WaveCard {
+  wave: number;
+  kills: number;
+  damage: number;
+  score: number;
+  time: number;
+  bestCombo: number;
 }
 export interface BoomEvt {
   x: number;
   z: number;
   r: number;
   friendly: boolean;
+}
+
+export interface EarCue {
+  k: string;
+  tag?: string;
+  n?: number;
 }
 
 export interface HudSnap {
@@ -158,9 +186,17 @@ export interface HudSnap {
   bossMax: number;
   hint: boolean;
   running: boolean;
+  shield: number;
+  shieldLock: boolean;
+  glory: boolean;
+  countdown: number;
+  summary: WaveCard | null;
+  time: number;
+  damageTaken: number;
+  bestCombo: number;
 }
 
-const MAX_E = 172;
+const MAX_E = 200;
 const MAX_B = 180;
 const MAX_EB = 56;
 const MAX_G = 64;
@@ -278,6 +314,31 @@ export class Sim {
   ironMul = 1;
   frenzyT = 0;
   hitstop = 0;
+  timeScale = 1;
+  slowMo = 0;
+  fovPunch = 0;
+  shieldEnergy = 100;
+  shieldLock = 0;
+  parryWindow = 0;
+  parryBuff = 0;
+  wasBlocking = false;
+  shieldBashCd = 0;
+  wasFire = false;
+  gloryT = 0;
+  gloryIdx = -1;
+  countdown = 0;
+  summary: WaveCard | null = null;
+  waveKills = 0;
+  waveDamage = 0;
+  bestCombo = 0;
+  damageTaken = 0;
+  warnT = 0;
+  groupT = 0;
+  trickleT = 0;
+  openBurst = 0;
+  gateI = 0;
+  cueWave = false;
+  nums: NumEvt[] = [];
 
   bashCd = 0;
   bashCdMax = 3.3;
@@ -320,6 +381,7 @@ export class Sim {
 
   deaths: DeathEvt[] = [];
   hits: HitEvt[] = [];
+  ear: EarCue[] = [];
   barrelHp: number[] = [];
   booms: BoomEvt[] = [];
   shake = 0;
@@ -335,7 +397,7 @@ export class Sim {
     this.enemies = Array.from({ length: MAX_E }, () => this.blankEnemy());
     this.bullets = Array.from({ length: MAX_B }, () => this.blankBullet());
     this.ebullets = Array.from({ length: MAX_EB }, () => this.blankBullet());
-    this.gems = Array.from({ length: MAX_G }, () => ({ alive: false, x: 0, z: 0, v: 3 }));
+    this.gems = Array.from({ length: MAX_G }, () => ({ alive: false, x: 0, z: 0, v: 3, rare: false }));
     this.shocks = Array.from({ length: MAX_S }, () => this.blankShock());
   }
 
@@ -362,6 +424,10 @@ export class Sim {
       chargeZ: 0,
       burn: 0,
       slow: 0,
+      stagger: 0,
+      glory: false,
+      slamT: 0,
+      pattern: 0,
     };
   }
 
@@ -469,10 +535,20 @@ export class Sim {
     this.meta = meta;
     this.recompute();
     this.hp = this.maxHp;
+    this.shieldEnergy = 100;
+    this.shieldLock = 0;
+    this.shieldBashCd = 0;
+    this.wasFire = false;
+    this.parryWindow = 0;
+    this.parryBuff = 0;
+    this.waveKills = 0;
+    this.waveDamage = 0;
+    this.bestCombo = 0;
+    this.damageTaken = 0;
+    this.summary = null;
+    this.countdown = 0;
+    this.gloryT = 0;
     this.queueWave(1);
-    this.announce = waveTitle(1);
-    this.announceT = 2.6;
-    this.spawnT = 1.15;
   }
 
   private recompute(): void {
@@ -485,8 +561,8 @@ export class Sim {
     this.armor = c.armor + (m.armor ?? 0) + (b.carapace ?? 0) * 6;
     this.dmgMul = c.dmg * (1 + (m.dmg ?? 0)) * (1 + (b.hymn ?? 0) * 0.12);
     this.aspd = c.aspd * (1 + (m.aspd ?? 0)) * (1 + (b.tempo ?? 0) * 0.09) * (1 + frenzy);
-    this.crit = (m.crit ?? 0) + (b.crit ?? 0) * 0.06;
-    this.critDmg = 1.7 + (b.crit ?? 0) * 0.08;
+    this.crit = 0.1 + (m.crit ?? 0) + (b.crit ?? 0) * 0.06;
+    this.critDmg = 2;
     let leech = (m.lifesteal ?? 0) + (b.leech ?? 0) * 0.04;
     if (this.classId === "assault" && this.oathT > 0) leech += 0.28;
     this.lifesteal = leech;
@@ -531,32 +607,39 @@ export class Sim {
   }
 
   private queueWave(n: number): void {
-    const count = Math.min(168, 30 + (n - 1) * 14);
+    const count = Math.min(200, 20 + 6 * n);
     const q: EnemyKind[] = [];
-    if (n % 5 === 0) {
-      q.push("maw");
-      const adds = Math.min(48, Math.floor(count * 0.45));
-      for (let i = 0; i < adds; i++) q.push(i % 3 === 0 ? "skitter" : "broodling");
-    } else {
-      for (let i = 0; i < count; i++) q.push(this.rollKind(n));
-      if (n >= 6) q.push("priest");
-    }
+    if (n % 5 === 0) q.push("maw");
+    for (let i = q.length; i < count; i++) q.push(this.rollKind(n));
     this.spawnQ = q;
-    this.spawnT = 0.05;
+    this.warnT = 3;
+    this.spawnT = 3;
+    this.groupT = 3;
+    this.trickleT = 0.4;
+    this.openBurst = n <= 2 ? 25 : n >= 5 ? 14 : 8;
+    this.announce = waveTitle(n);
+    this.announceT = 3;
+    this.cueWave = true;
+    this.waveKills = 0;
+    this.waveDamage = 0;
   }
 
   private rollKind(wave: number): EnemyKind {
     const r = Math.random();
-    if (wave >= 4 && r < 0.07) return "reaver";
-    if (wave >= 3 && r < 0.16) return "burster";
-    if (wave >= 2 && r < 0.3) return "spitter";
-    if (wave >= 3 && r < 0.46) return "carapace";
-    if (r < 0.74) return "broodling";
-    return "skitter";
+    if (wave <= 2) return r < 0.58 ? "broodling" : "skitter";
+    if (wave >= 8 && r < 0.14) return "reaver";
+    if (wave >= 5 && r < 0.18) return "carapace";
+    if (wave >= 3 && r < 0.32) return "spitter";
+    if (wave >= 4 && r < 0.4) return "burster";
+    if (wave >= 6 && r < 0.46) return "priest";
+    return r < 0.78 ? "broodling" : "skitter";
   }
 
-  private scale(wave: number): number {
-    return 1 + (wave - 1) * 0.17;
+  private scaleHp(kind: EnemyKind, wave: number): number {
+    const def = ENEMIES[kind];
+    if (kind === "maw") return 6000 * Math.pow(1.6, Math.max(0, Math.floor(wave / 5) - 1));
+    if (kind === "carapace") return 600 * (1 + 0.12 * Math.max(0, wave - 5));
+    return def.hp * (1 + 0.12 * wave);
   }
 
   private aliveCount(): number {
@@ -569,95 +652,137 @@ export class Sim {
     const slot = this.enemies.find((e) => !e.alive);
     if (!slot) return;
     const def = ENEMIES[kind];
-    const hpMul = this.scale(this.wave) * (def.boss ? 1 + (this.wave / 5 - 1) * 0.35 : 1);
-    const ang = Math.random() * Math.PI * 2;
-    const dist = 17 + Math.random() * 8;
-    let x = this.x + Math.sin(ang) * dist;
-    let z = this.z + Math.cos(ang) * dist;
+    const gates = [
+      { x: 0, z: -26 },
+      { x: 26, z: 0 },
+      { x: 0, z: 26 },
+      { x: -26, z: 0 },
+    ];
+    const gate = gates[this.gateI++ % gates.length]!;
+    const jitter = (Math.random() - 0.5) * 3.2;
+    let x = gate.x + (Math.abs(gate.x) > 1 ? 0 : jitter);
+    let z = gate.z + (Math.abs(gate.z) > 1 ? 0 : jitter);
     const placed = pushOut(x, z, def.radius);
     x = placed.x;
     z = placed.z;
-    if (Math.hypot(x - this.x, z - this.z) < 11) {
-      const rim = Math.atan2(x - this.x, z - this.z) || ang;
-      x = this.x + Math.sin(rim) * Math.min(ARENA_R - def.radius - 1, 24);
-      z = this.z + Math.cos(rim) * Math.min(ARENA_R - def.radius - 1, 24);
-      const again = pushOut(x, z, def.radius);
-      x = again.x;
-      z = again.z;
-    }
+    const hp = this.scaleHp(kind, this.wave);
     slot.alive = true;
     slot.kind = kind;
     slot.x = x;
     slot.z = z;
     slot.yaw = Math.atan2(this.x - x, this.z - z);
-    slot.hp = def.hp * hpMul;
-    slot.maxHp = slot.hp;
+    slot.hp = hp;
+    slot.maxHp = hp;
     slot.r = def.radius;
-    slot.speed = def.speed * (1 + Math.min(0.4, (this.wave - 1) * 0.014));
-    slot.damage = def.damage * (1 + (this.wave - 1) * 0.07);
+    slot.speed = kind === "carapace" ? def.speed : def.speed * (1 + Math.min(0.35, (this.wave - 1) * 0.02));
+    const dmgMul = this.wave <= 2 ? 0.5 : this.wave <= 4 ? 0.85 : 1.55 + (this.wave - 5) * 0.45;
+    slot.damage = def.damage * dmgMul;
     slot.score = def.score;
     slot.xp = def.xp;
     slot.boss = Boolean(def.boss);
     slot.flash = 0;
     slot.touchCd = 0.4;
-    slot.atkCd = 0.8 + Math.random();
+    slot.atkCd = kind === "spitter" ? 3 : kind === "reaver" ? 1.4 : 0.8 + Math.random();
     slot.chargeT = 0;
+    slot.chargeX = 0;
+    slot.chargeZ = 0;
     slot.burn = 0;
     slot.slow = 0;
+    slot.stagger = 0;
+    slot.glory = false;
+    slot.slamT = 0;
+    slot.pattern = 0;
+    this.hear(slot.boss ? "boss" : "spawn", kind);
   }
 
   step(dt: number, input: InputFrame): void {
     this.deaths.length = 0;
     this.hits.length = 0;
     this.booms.length = 0;
+    this.ear.length = 0;
+    this.nums.length = 0;
     this.shake = 0;
-    if (!this.running || this.dead || this.offer) return;
-    if (this.hitstop > 0) {
-      this.hitstop = Math.max(0, this.hitstop - dt);
+    this.timeScale = 1;
+    if (!this.running || this.dead) return;
+    if (this.cueWave) {
+      this.hear("wave");
+      this.cueWave = false;
+    }
+    if (this.countdown > 0) {
+      this.countdown = Math.max(0, this.countdown - dt);
+      if (this.countdown <= 0 && this.xp >= this.xpNeed && !this.offer) this.openOffer();
       return;
     }
+    if (this.offer || this.summary) return;
 
-    this.time += dt;
-    this.sinceShot += dt;
-    if (this.announceT > 0) this.announceT -= dt;
-    if (this.toastT > 0) this.toastT -= dt;
+    if (this.hitstop > 0) {
+      this.hitstop = Math.max(0, this.hitstop - dt);
+      this.timeScale = 0.05;
+    }
+    if (this.slowMo > 0) {
+      this.slowMo = Math.max(0, this.slowMo - dt);
+      this.timeScale = Math.min(this.timeScale, 0.35);
+    }
+    if (this.gloryT > 0) this.timeScale = Math.min(this.timeScale, 0.35);
+    if (this.fovPunch > 0) this.fovPunch = Math.max(0, this.fovPunch - dt * (0.03 / 0.08));
+    const sdt = dt * this.timeScale;
+
+    if (this.gloryT > 0) {
+      this.gloryT = Math.max(0, this.gloryT - dt);
+      this.swingT = Math.max(this.swingT, 0.2);
+      if (this.gloryT <= 0) this.finishGlory();
+    }
+
+    this.time += sdt;
+    this.sinceShot += sdt;
+    if (this.announceT > 0) this.announceT -= sdt;
+    if (this.toastT > 0) this.toastT -= sdt;
     if (this.comboT > 0) {
-      this.comboT -= dt;
+      this.comboT -= sdt;
       if (this.comboT <= 0) this.combo = 0;
     }
-    if (this.iframe > 0) this.iframe -= dt;
-    if (this.swingT > 0) this.swingT -= dt;
-    if (this.muzzleT > 0) this.muzzleT -= dt;
-    for (const w of this.weapons) w.cd = Math.max(0, w.cd - dt);
+    if (this.iframe > 0) this.iframe -= sdt;
+    if (this.swingT > 0) this.swingT -= sdt;
+    if (this.muzzleT > 0) this.muzzleT -= sdt;
+    for (const w of this.weapons) w.cd = Math.max(0, w.cd - sdt);
     if (this.frenzyT > 0) {
-      this.frenzyT -= dt;
+      this.frenzyT -= sdt;
       if (this.frenzyT <= 0) this.recompute();
     }
-    if (this.ultT > 0) this.ultT -= dt;
+    if (this.ultT > 0) this.ultT -= sdt;
     if (this.oathT > 0) {
-      this.oathT -= dt;
+      this.oathT -= sdt;
       if (this.oathT <= 0) this.recompute();
     }
-    this.bashCd = Math.max(0, this.bashCd - dt);
-    this.bannerCd = Math.max(0, this.bannerCd - dt);
-    this.ultCd = Math.max(0, this.ultCd - dt);
-    this.oathCd = Math.max(0, this.oathCd - dt);
+    if (this.parryBuff > 0) this.parryBuff = Math.max(0, this.parryBuff - sdt);
+    if (this.parryWindow > 0) this.parryWindow = Math.max(0, this.parryWindow - dt);
+    this.bashCd = Math.max(0, this.bashCd - sdt);
+    this.shieldBashCd = Math.max(0, this.shieldBashCd - sdt);
+    this.bannerCd = Math.max(0, this.bannerCd - sdt);
+    this.ultCd = Math.max(0, this.ultCd - sdt);
+    this.oathCd = Math.max(0, this.oathCd - sdt);
+    if (this.shieldLock > 0) this.shieldLock = Math.max(0, this.shieldLock - dt);
 
     const moveLen = Math.hypot(input.moveX, input.moveZ);
     if (this.dogmas.includes("iron-canticle")) {
-      if (moveLen < 0.12) this.stillT += dt;
-      else this.stillT = Math.max(0, this.stillT - dt * 2);
+      if (moveLen < 0.12) this.stillT += sdt;
+      else this.stillT = Math.max(0, this.stillT - sdt * 2);
       this.ironMul = 1 + Math.min(1, this.stillT / 1.15);
     } else this.ironMul = 1;
 
-    this.blocking = input.block && this.ultT <= 0;
+    const canShield = input.block && this.ultT <= 0 && this.gloryT <= 0 && this.shieldLock <= 0 && this.shieldEnergy > 0;
+    if (canShield && !this.wasBlocking) this.parryWindow = 0.18;
+    this.blocking = canShield;
+    this.wasBlocking = this.blocking;
+    if (!this.blocking && this.shieldLock <= 0) this.shieldEnergy = Math.min(100, this.shieldEnergy + 12 * dt);
     let spd = this.speed;
-    if (this.blocking) spd *= this.boons.aegis ? 0.72 : 0.58;
+    if (this.blocking) spd *= 0.55;
     if (this.classId === "heavy" && this.oathT > 0) spd *= 0.72;
     if (this.classId === "sniper" && this.oathT > 0) spd *= 0.86;
+    if (this.gloryT > 0) spd = 0;
 
-    this.x += input.moveX * spd * dt;
-    this.z += input.moveZ * spd * dt;
+    this.x += input.moveX * spd * sdt;
+    this.z += input.moveZ * spd * sdt;
     const pushed = pushOut(this.x, this.z, this.r);
     this.x = pushed.x;
     this.z = pushed.z;
@@ -670,16 +795,23 @@ export class Sim {
         let diff = target - this.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        const maxTurn = 14 * dt;
+        const maxTurn = (this.blocking ? 80 : 14) * sdt;
         this.yaw += clamp(diff, -maxTurn, maxTurn);
       }
     }
 
-    if (input.bash && this.bashCd <= 0) this.doBash();
-    if (input.banner && this.bannerCd <= 0) this.plantBanner();
-    if (input.ult && this.ultCd <= 0) this.castUlt();
-    if (input.oath && this.oathCd <= 0) this.castOath();
+    if (this.gloryT <= 0) {
+      if (input.bash && this.bashCd <= 0) this.doBash();
+      if (input.banner && this.bannerCd <= 0) this.plantBanner();
+      if (input.ult && this.ultCd <= 0) this.castUlt();
+      if (input.oath) {
+        const glory = this.gloryTarget();
+        if (glory) this.beginGlory(glory);
+        else if (this.oathCd <= 0) this.castOath();
+      }
+    }
 
+    dt = sdt;
     if (this.banner) {
       this.banner.life -= dt;
       const br = this.banner.r;
@@ -717,7 +849,6 @@ export class Sim {
     }
 
     if (this.healOnBlock && this.blocking) this.heal(5 * dt);
-    this.heal(this.regen * dt);
     if (this.dogmas.includes("host-unbroken")) {
       for (const e of this.enemies) {
         if (!e.alive) continue;
@@ -727,7 +858,11 @@ export class Sim {
       }
     }
 
-    if (input.fire) this.attack();
+    if (input.fire && this.gloryT <= 0) {
+      if (this.blocking) {
+        if (this.shieldBashCd <= 0) this.shieldBash();
+      } else this.attack();
+    }
 
     this.updateEnemies(dt);
     this.updateBullets(this.bullets, dt, true);
@@ -738,6 +873,7 @@ export class Sim {
     this.updateSpawns(dt);
 
     if (this.hp <= 0 && this.ultT <= 0) {
+      if (!this.dead) this.hear("death");
       this.hp = 0;
       this.dead = true;
       this.running = false;
@@ -852,6 +988,7 @@ export class Sim {
       }
     }
     this.muzzleT = 0.06;
+    this.hear("shot", def.id);
   }
 
   private bCursorNext(): number {
@@ -893,6 +1030,7 @@ export class Sim {
     const oath = this.classId === "assault" && this.oathT > 0 ? 0.55 : 1;
     w.cd = cd * oath * (this.ultT > 0 ? 0.7 : 1);
     w.shots++;
+    this.hear("swing");
     const range = def.range * this.area * (1 + (level - 1) * 0.035);
     const arc = def.arc >= 6 ? Math.PI * 2 : def.arc * (0.92 + this.area * 0.08);
     let dmg = def.damage * (1 + (level - 1) * 0.26) * this.dmgMul * this.ironMul * (this.ultT > 0 ? 1.2 : 1);
@@ -914,16 +1052,13 @@ export class Sim {
         if (Math.abs(diff) > arc * 0.5) continue;
       }
       hitAny = true;
-      const killed = this.hurt(e, dmg, { weapon: def.id, melee: true });
       const nx = dx / (d || 1);
       const nz = dz / (d || 1);
-      const kb = def.knock * (0.8 + level * 0.05);
-      const pos = pushOut(e.x + nx * kb, e.z + nz * kb, e.r);
-      e.x = pos.x;
-      e.z = pos.z;
+      const killed = this.hurt(e, dmg, { weapon: def.id, melee: true, nx, nz });
       if (this.dogmas.includes("crozius-eclipse") && def.id === "hourflail") {
-        e.x -= nx * 0.85;
-        e.z -= nz * 0.85;
+        const pos = pushOut(e.x - nx * 0.85, e.z - nz * 0.85, e.r);
+        e.x = pos.x;
+        e.z = pos.z;
       }
       if (killed && def.healOnKill) this.heal(def.healOnKill + level);
       if (this.dogmas.includes("ash-litany") && (def.id === "maul" || this.weapons.some((o) => o.id === "ashcannon"))) {
@@ -966,7 +1101,7 @@ export class Sim {
         big: false,
       });
     }
-    if (hitAny && def.cooldown >= 0.7) this.hitstop = 0.035;
+    if (hitAny && def.cooldown >= 0.7) this.punch(0.09, 0.3);
     this.swingT = 0.14;
     this.shake = Math.max(this.shake, hitAny ? 0.12 : 0.04);
   }
@@ -1015,6 +1150,7 @@ export class Sim {
     };
     this.announce = "Standard planted";
     this.announceT = Math.max(this.announceT, 1.1);
+    this.hear("banner");
   }
 
   private castUlt(): void {
@@ -1055,27 +1191,34 @@ export class Sim {
   private hurt(
     e: Enemy,
     amount: number,
-    opts: { weapon: string; melee?: boolean; tick?: boolean; noChain?: boolean; forceCrit?: boolean },
+    opts: {
+      weapon: string;
+      melee?: boolean;
+      tick?: boolean;
+      noChain?: boolean;
+      forceCrit?: boolean;
+      nx?: number;
+      nz?: number;
+    },
   ): boolean {
     if (!e.alive || amount <= 0) return false;
     let amt = amount;
+    if (!opts.tick && this.parryBuff > 0) amt *= 1.25;
     let crit = Boolean(opts.forceCrit);
     if (!opts.tick) {
       const wounded = e.hp / e.maxHp < 0.32;
       if (wounded) amt *= 1 + (this.boons.execute ?? 0) * 0.16;
-      const critChance =
-        this.crit + (this.classId === "sniper" && this.oathT > 0 ? 0.55 : 0) + (opts.forceCrit ? 1 : 0);
-      if (Math.random() < critChance) {
+      const critChance = this.crit + (this.classId === "sniper" && this.oathT > 0 ? 0.55 : 0);
+      if (opts.forceCrit || Math.random() < critChance) {
         crit = true;
         amt *= this.critDmg;
       }
       const hm = this.weapons.find((w) => w.id === "headman");
-      const execChance =
-        this.execute + (opts.weapon === "headman" && hm ? 0.12 + hm.level * 0.02 : 0);
+      const execChance = this.execute + (opts.weapon === "headman" && hm ? 0.12 + hm.level * 0.02 : 0);
       if (!e.boss && e.hp / e.maxHp < 0.28 && Math.random() < execChance) amt = e.hp + 5;
     }
     e.hp -= amt;
-    e.flash = 0.08;
+    e.flash = opts.tick ? e.flash : 0.08;
     if (!opts.tick && this.lifesteal > 0) this.heal(amt * this.lifesteal);
     if (!opts.tick && this.burnDps > 0) e.burn = Math.max(e.burn, 2.4);
     if (!opts.tick && !opts.noChain && this.chainChance > 0 && Math.random() < this.chainChance) {
@@ -1084,12 +1227,114 @@ export class Sim {
     if (crit && !opts.tick && this.dogmas.includes("quiet-end") && !opts.noChain) {
       this.chainFrom(e, amt * 0.7, 2);
     }
+    const dx = e.x - this.x;
+    const dz = e.z - this.z;
+    const dl = Math.hypot(dx, dz) || 1;
+    const nx = opts.nx ?? dx / dl;
+    const nz = opts.nz ?? dz / dl;
+    if (!opts.tick && opts.weapon !== "glory") this.shove(e, opts.weapon === "bash" ? 3 : opts.melee ? 1.2 : 0.3, opts.weapon === "bash" ? 0.5 : 0, nx, nz);
+    if (!opts.tick) {
+      if (e.boss) this.punch(0.12, 0.3);
+      else if (opts.melee || opts.weapon === "bash" || opts.weapon === "blast") this.punch(0.09, 0.3);
+      else this.punch(0.045, 0.12);
+      this.pushNum(e.x, e.z, String(Math.max(1, Math.round(amt))), crit ? "crit" : "hit");
+      if (opts.weapon !== "blast" && opts.weapon !== "shock" && opts.weapon !== "thorns" && opts.weapon !== "banner" && opts.weapon !== "ult" && opts.weapon !== "chain") {
+        this.hear(opts.melee ? "flesh" : "hit", e.kind);
+      }
+      this.hits.push({ x: e.x, z: e.z, nx, nz, kind: e.kind, big: false });
+    }
     if (e.hp <= 0) {
       this.kill(e, opts.weapon);
       return true;
     }
-    if (!opts.tick) this.hits.push({ x: e.x, z: e.z, kind: e.kind });
+    this.markGlory(e);
     return false;
+  }
+
+  private shove(e: Enemy, dist: number, stag: number, nx: number, nz: number): void {
+    if (stag > 0) e.stagger = Math.max(e.stagger, stag);
+    if (dist <= 0) return;
+    let k = dist;
+    if (e.kind === "carapace" || e.kind === "maw" || e.boss) k *= 0.3;
+    const pos = pushOut(e.x + nx * k, e.z + nz * k, e.r);
+    e.x = pos.x;
+    e.z = pos.z;
+  }
+
+  private punch(seconds: number, shake: number): void {
+    if (seconds > this.hitstop) this.hitstop = seconds;
+    if (shake > this.shake) this.shake = shake;
+  }
+
+  private pushNum(x: number, z: number, text: string, kind: NumEvt["kind"]): void {
+    if (this.nums.length > 28) this.nums.shift();
+    this.nums.push({ x, z, text, kind });
+  }
+
+  private markGlory(e: Enemy): void {
+    if (!e.alive || e.boss) return;
+    if ((e.kind === "reaver" || e.kind === "carapace") && e.hp / e.maxHp <= 0.25) {
+      e.glory = true;
+      e.stagger = Math.max(e.stagger, 0.45);
+    }
+  }
+
+  private gloryTarget(): Enemy | null {
+    let best: Enemy | null = null;
+    let bestD = 2.5;
+    for (const e of this.enemies) {
+      if (!e.alive || !e.glory) continue;
+      const d = Math.hypot(e.x - this.x, e.z - this.z) - e.r * 0.35;
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  private beginGlory(e: Enemy): void {
+    const idx = this.enemies.indexOf(e);
+    if (idx < 0 || !e.alive) return;
+    this.gloryIdx = idx;
+    this.gloryT = 0.8;
+    this.swingT = 0.45;
+    e.stagger = 1.4;
+    e.glory = true;
+    this.yaw = Math.atan2(e.x - this.x, e.z - this.z);
+    this.hear("swing");
+  }
+
+  private finishGlory(): void {
+    const e = this.gloryIdx >= 0 ? this.enemies[this.gloryIdx] : undefined;
+    this.gloryIdx = -1;
+    if (e?.alive) {
+      const dx = e.x - this.x;
+      const dz = e.z - this.z;
+      const d = Math.hypot(dx, dz) || 1;
+      this.hurt(e, e.hp + 90, { weapon: "glory", melee: true, forceCrit: true, nx: dx / d, nz: dz / d });
+    }
+    this.heal(15);
+  }
+
+  private shieldBash(): void {
+    this.shieldBashCd = 1.2;
+    this.swingT = 0.16;
+    this.hear("swing");
+    this.punch(0.09, 0.3);
+    const reach = 3;
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      const dx = e.x - this.x;
+      const dz = e.z - this.z;
+      const d = Math.hypot(dx, dz);
+      if (d > reach + e.r) continue;
+      const nx = dx / (d || 1);
+      const nz = dz / (d || 1);
+      const dot = nx * Math.sin(this.yaw) + nz * Math.cos(this.yaw);
+      if (dot < 0.35) continue;
+      this.hurt(e, 40 * this.dmgMul, { weapon: "bash", melee: true, nx, nz });
+    }
   }
 
   private chainFrom(src: Enemy, dmg: number, n = 1): void {
@@ -1120,34 +1365,38 @@ export class Sim {
   private kill(e: Enemy, weapon: string): void {
     e.alive = false;
     e.hp = 0;
+    e.glory = false;
     this.kills++;
+    this.waveKills++;
     this.combo++;
     this.comboT = 2.5;
-    const gain = Math.floor(e.score * (1 + this.combo * 0.08) * (1 + this.wave * 0.015));
+    if (this.combo > this.bestCombo) this.bestCombo = this.combo;
+    let gain = Math.floor(e.score * (1 + this.combo * 0.08) * (1 + this.wave * 0.015));
+    if (weapon === "glory") gain *= 3;
     this.score += gain;
     this.grantXp(e.xp);
     this.deaths.push({ x: e.x, z: e.z, yaw: e.yaw, kind: e.kind, big: e.boss || e.kind === "carapace" || e.kind === "reaver" });
-    this.dropGem(e.x, e.z, e.xp);
+    if (weapon === "glory") this.dropGem(e.x, e.z, Math.max(18, e.xp * 3), true);
+    else this.dropGem(e.x, e.z, e.xp);
     if (e.boss) this.dropGem(e.x + 0.6, e.z, e.xp);
-    const pike = weapon === "pike";
-    if (pike) this.heal(4);
+    if (weapon === "pike") this.heal(4);
     if (e.kind === "burster") this.enemyBoom(e.x, e.z, 2.5, e.damage);
-    this.shake = Math.max(this.shake, e.boss ? 0.55 : 0.08);
-    if (e.kind === "carapace" || e.boss) this.hitstop = e.boss ? 0.06 : 0.03;
+    this.punch(e.boss ? 0.12 : 0.06, e.boss ? 0.6 : 0.2);
+    this.fovPunch = 0.03;
+    if (this.aliveCount() === 0 && this.spawnQ.length === 0 && this.openBurst <= 0) this.slowMo = Math.max(this.slowMo, 0.25);
+    if (e.boss) this.hear("bossDead");
   }
 
   private grantXp(amount: number): void {
-    if (this.offer) {
-      this.xp += amount * this.xpMul;
-      return;
-    }
     this.xp += amount * this.xpMul;
+    if (this.offer || this.countdown > 0 || this.summary || this.gloryT > 0) return;
     if (this.xp >= this.xpNeed) this.openOffer();
   }
 
   private openOffer(): void {
     this.xpGate = this.xpNeed;
     this.offer = this.rollOffer();
+    this.hear("level");
   }
 
   choose(index: number): void {
@@ -1167,7 +1416,14 @@ export class Sim {
     this.xpNeed = xpFor(this.level);
     this.offer = null;
     this.recompute();
-    if (this.xp >= this.xpNeed) this.openOffer();
+    this.countdown = 0.5;
+  }
+
+  continueWave(): void {
+    if (!this.summary || this.dead) return;
+    this.summary = null;
+    this.wave++;
+    this.queueWave(this.wave);
   }
 
   private rollOffer(): CardOffer[] {
@@ -1254,12 +1510,18 @@ export class Sim {
     return next.some((id) => !this.dogmas.includes(id));
   }
 
-  private dropGem(x: number, z: number, v: number): void {
+  private dropGem(x: number, z: number, v: number, rare = false): void {
     const g = this.gems.find((gem) => !gem.alive) ?? this.gems[0]!;
     g.alive = true;
     g.x = x + (Math.random() - 0.5) * 0.4;
     g.z = z + (Math.random() - 0.5) * 0.4;
     g.v = Math.max(2, v);
+    g.rare = rare;
+  }
+
+  private hear(k: string, tag?: string, n?: number): void {
+    if (this.ear.length > 36) return;
+    this.ear.push({ k, tag, n });
   }
 
   setBarrels(spots: BarrelSpot[]): void {
@@ -1290,6 +1552,8 @@ export class Sim {
 
   private boom(x: number, z: number, radius: number, dmg: number, friendly: boolean): void {
     this.booms.push({ x, z, r: radius, friendly });
+    this.hear(radius >= 2.4 ? "boomBig" : "boomLow");
+    this.shake = Math.max(this.shake, radius >= 2.4 ? 0.6 : 0.3);
     if (!friendly) {
       if (Math.hypot(this.x - x, this.z - z) < radius + this.r) this.takeHit(dmg, x, z);
       return;
@@ -1330,34 +1594,59 @@ export class Sim {
     s.friendly = friendly;
   }
 
-  private takeHit(raw: number, fromX: number, fromZ: number): void {
-    if (this.iframe > 0 || this.ultT > 0 || this.dead) return;
+  private takeHit(raw: number, fromX: number, fromZ: number): "none" | "block" | "parry" | "hurt" {
+    if (this.gloryT > 0 || this.iframe > 0 || this.ultT > 0 || this.dead) return "none";
+    const dx = fromX - this.x;
+    const dz = fromZ - this.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const dot = (dx / dist) * Math.sin(this.yaw) + (dz / dist) * Math.cos(this.yaw);
+    const frontal = dot > 0.5;
+    if (this.blocking && frontal && this.parryWindow > 0) {
+      this.parryWindow = 0;
+      this.parryBuff = 3;
+      this.punch(0.06, 0.6);
+      this.hear("parry");
+      this.staggerNear(fromX, fromZ, 1);
+      this.pushNum(this.x, this.z, "PARRY", "crit");
+      return "parry";
+    }
+    let incoming = raw;
+    if (this.blocking && frontal) {
+      incoming *= 0.1;
+      this.shieldEnergy = Math.max(0, this.shieldEnergy - 20);
+      this.hear("block");
+      this.shake = Math.max(this.shake, 0.18);
+      if (this.shieldEnergy <= 0) {
+        this.shieldLock = 2;
+        this.blocking = false;
+        this.wasBlocking = false;
+      }
+    }
     let armor = this.armor;
     if (this.drStill > 0 && this.stillT > 0.25) armor += this.armor * this.drStill * 4;
     if (this.classId === "bulwark" && this.oathT > 0) armor += 18;
     const reduction = armor / (armor + 48);
-    let taken = raw * (1 - reduction);
-    const dx = fromX - this.x;
-    const dz = fromZ - this.z;
-    const facing = dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw);
-    const inFront = facing > 0;
-    if (this.blocking && inFront) taken *= 1 - this.shieldDr;
+    let taken = incoming * (1 - reduction);
     if (this.barrier > 0) {
       const use = Math.min(this.barrier, taken);
       this.barrier -= use;
       taken -= use;
     }
     taken = Math.max(0, taken);
-    if (taken < 0.5) {
+    if (taken < 0.45) {
       this.iframe = Math.max(this.iframe, 0.08);
-      return;
+      return this.blocking && frontal ? "block" : "none";
     }
     this.hp -= taken;
+    this.damageTaken += taken;
+    this.waveDamage += taken;
+    this.pushNum(this.x, this.z + 0.4, String(Math.max(1, Math.round(taken))), "hurt");
+    this.hear("pain", undefined, this.maxHp > 0 ? this.hp / this.maxHp : 0);
     this.iframe = 0.16;
     this.shake = Math.max(this.shake, 0.22);
     if (this.thorns > 0) {
       let best: Enemy | null = null;
-      let bestD = 2.2;
+      let bestD = 2.4;
       for (const e of this.enemies) {
         if (!e.alive) continue;
         const d = Math.hypot(e.x - fromX, e.z - fromZ);
@@ -1368,6 +1657,22 @@ export class Sim {
       }
       if (best) this.hurt(best, this.thorns, { weapon: "thorns", tick: true });
     }
+    return this.blocking && frontal ? "block" : "hurt";
+  }
+
+  private staggerNear(x: number, z: number, time: number): void {
+    if (time <= 0) return;
+    let best: Enemy | null = null;
+    let bestD = 3.4;
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      const d = Math.hypot(e.x - x, e.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    if (best) best.stagger = Math.max(best.stagger, time);
   }
 
   private updateEnemies(dt: number): void {
@@ -1381,81 +1686,120 @@ export class Sim {
       e.touchCd = Math.max(0, e.touchCd - dt);
       e.atkCd = Math.max(0, e.atkCd - dt);
       e.slow = Math.max(0, e.slow - dt);
+      e.stagger = Math.max(0, e.stagger - dt);
       if (e.burn > 0) {
         e.burn -= dt;
         e.hp -= this.burnDps * dt;
-        if (e.hp <= 0) this.kill(e, "burn");
-        if (!e.alive) continue;
+        if (e.hp <= 0) {
+          this.kill(e, "burn");
+          continue;
+        }
+        this.markGlory(e);
       }
       const dx = this.x - e.x;
       const dz = this.z - e.z;
       const d = Math.hypot(dx, dz) || 1;
-      let spd = e.speed * (e.slow > 0 ? 0.62 : 1) * (priestAura && e.kind !== "priest" ? 1.18 : 1);
       e.yaw = Math.atan2(dx, dz);
+      if (e.glory || e.stagger > 0) {
+        const held = pushOut(e.x, e.z, e.r);
+        e.x = held.x;
+        e.z = held.z;
+        continue;
+      }
+      let spd = e.speed * (e.slow > 0 ? 0.62 : 1) * (priestAura && e.kind !== "priest" ? 1.18 : 1);
       if (e.kind === "spitter") {
-        if (d > 7.2) {
+        if (d > 8.6) {
           e.x += (dx / d) * spd * dt;
           e.z += (dz / d) * spd * dt;
-        } else if (d < 5.2) {
-          e.x -= (dx / d) * spd * dt;
-          e.z -= (dz / d) * spd * dt;
+        } else if (d < 6) {
+          e.x -= (dx / d) * spd * 0.85 * dt;
+          e.z -= (dz / d) * spd * 0.85 * dt;
+        } else {
+          e.x += (-dz / d) * spd * 0.45 * dt;
+          e.z += (dx / d) * spd * 0.45 * dt;
         }
-        if (e.atkCd <= 0 && d < 16) {
-          e.atkCd = Math.max(0.7, 1.45 - this.wave * 0.03);
-          const sp = 12;
-          const slot = this.ebullets.find((b) => !b.alive) ?? this.ebullets[this.eCursor++ % this.ebullets.length]!;
-          this.launchBullet(this.ebullets, this.ebullets.indexOf(slot), {
-            x: e.x,
-            z: e.z,
-            vx: (dx / d) * sp,
-            vz: (dz / d) * sp,
-            r: 0.28,
-            dmg: e.damage,
-            life: 2.1,
-            pierce: 0,
-            explode: 0,
-            homing: 0.4,
-            bounces: 0,
-            weapon: "spit",
-            playerOwned: false,
-            big: false,
-          });
+        if (e.atkCd <= 0 && d < 17) {
+          e.atkCd = 3;
+          this.enemyShot(e, dx, dz, d, 10, e.damage, "spit");
         }
       } else if (e.kind === "reaver") {
+        const side = e.pattern % 2 === 0 ? 1 : -1;
+        let mx = (-dz / d) * side;
+        let mz = (dx / d) * side;
+        if (d > 12) {
+          mx += dx / d;
+          mz += dz / d;
+        } else if (d < 7.2) {
+          mx -= dx / d;
+          mz -= dz / d;
+        }
+        const ml = Math.hypot(mx, mz) || 1;
+        e.x += (mx / ml) * spd * dt;
+        e.z += (mz / ml) * spd * dt;
+        if (e.chargeT > 0) e.chargeT -= dt;
+        if (e.atkCd <= 0 && d < 18) {
+          e.chargeT = 0.16;
+          e.chargeX += 1;
+          if (e.chargeX >= 3) {
+            e.chargeX = 0;
+            e.atkCd = 2.5;
+            e.pattern++;
+          } else e.atkCd = 0.13;
+          this.enemyShot(e, dx, dz, d, 17, e.damage * 0.75, "burst");
+        }
+      } else if (e.kind === "maw") {
         if (e.chargeT > 0) {
           e.chargeT -= dt;
           e.x += e.chargeX * dt;
           e.z += e.chargeZ * dt;
+        } else if (e.slamT > 0) {
+          e.slamT -= dt;
+          if (e.slamT <= 0) {
+            this.spawnShock(e.x, e.z, 9.5, e.damage * 1.55, false);
+            this.shake = Math.max(this.shake, 1);
+            this.hear("boomBig");
+          }
+        } else {
+          e.x += (dx / d) * spd * 0.7 * dt;
+          e.z += (dz / d) * spd * 0.7 * dt;
+          if (e.atkCd <= 0) {
+            const p = e.pattern % 3;
+            e.pattern++;
+            if (p === 0) {
+              e.chargeT = 0.85;
+              e.chargeX = (dx / d) * 12;
+              e.chargeZ = (dz / d) * 12;
+              e.atkCd = 2.3;
+            } else if (p === 1) {
+              e.slamT = 0.85;
+              e.atkCd = 2.6;
+            } else {
+              for (let n = 0; n < 12 && this.aliveCount() < 198; n++) this.spawnOne("broodling");
+              e.atkCd = 3.8;
+            }
+          }
+        }
+      } else if (e.kind === "carapace") {
+        if (e.slamT > 0) {
+          e.slamT -= dt;
+          if (e.slamT <= 0) {
+            this.spawnShock(e.x, e.z, 4.6, e.damage * 1.2, false);
+            this.shake = Math.max(this.shake, 0.6);
+            this.hear("boomLow");
+          }
         } else {
           e.x += (dx / d) * spd * dt;
           e.z += (dz / d) * spd * dt;
-          if (e.atkCd <= 0 && d < 13) {
-            e.atkCd = 2.4;
-            e.chargeT = 0.42;
-            e.chargeX = (dx / d) * 16;
-            e.chargeZ = (dz / d) * 16;
-          }
-        }
-      } else if (e.kind === "maw") {
-        e.x += (dx / d) * spd * dt;
-        e.z += (dz / d) * spd * dt;
-        if (e.atkCd <= 0) {
-          e.atkCd = 2.7;
-          this.spawnShock(e.x, e.z, 7.5, e.damage, false);
-          if (this.aliveCount() < MAX_E - 2) {
-            this.spawnOne("broodling");
-            this.spawnOne("broodling");
+          if (e.atkCd <= 0 && d < 3.8) {
+            e.slamT = 0.72;
+            e.atkCd = 3.2;
           }
         }
       } else if (e.kind === "burster") {
         e.x += (dx / d) * spd * dt;
         e.z += (dz / d) * spd * dt;
         if (d < e.r + this.r + 0.45) {
-          this.enemyBoom(e.x, e.z, 2.6, e.damage);
-          e.alive = false;
-          this.deaths.push({ x: e.x, z: e.z, yaw: e.yaw, kind: e.kind, big: true });
-          this.score += e.score;
-          this.grantXp(e.xp);
+          this.kill(e, "burst");
           continue;
         }
       } else {
@@ -1465,11 +1809,32 @@ export class Sim {
       const pos = pushOut(e.x, e.z, e.r);
       e.x = pos.x;
       e.z = pos.z;
-      if (e.touchCd <= 0 && Math.hypot(e.x - this.x, e.z - this.z) < e.r + this.r + 0.05) {
-        e.touchCd = e.boss ? 0.7 : 0.55;
+      if (e.kind === "burster") continue;
+      if (e.touchCd <= 0 && Math.hypot(e.x - this.x, e.z - this.z) < e.r + this.r + 0.08) {
+        e.touchCd = e.boss ? 0.55 : this.wave >= 6 ? 0.26 : 0.58;
         this.takeHit(e.damage, e.x, e.z);
       }
     }
+  }
+
+  private enemyShot(e: Enemy, dx: number, dz: number, d: number, speed: number, dmg: number, weapon: string): void {
+    const slot = this.ebullets.find((b) => !b.alive) ?? this.ebullets[this.eCursor++ % this.ebullets.length]!;
+    this.launchBullet(this.ebullets, this.ebullets.indexOf(slot), {
+      x: e.x,
+      z: e.z,
+      vx: (dx / d) * speed,
+      vz: (dz / d) * speed,
+      r: weapon === "burst" ? 0.16 : 0.26,
+      dmg,
+      life: 2.2,
+      pierce: 0,
+      explode: 0,
+      homing: 0,
+      bounces: 0,
+      weapon,
+      playerOwned: false,
+      big: false,
+    });
   }
 
   private separate(): void {
@@ -1592,6 +1957,7 @@ export class Sim {
         }
       }
       if (blockedPillar && b.pierce <= 0) {
+        if (playerOwned) this.hear("ricochet");
         if (b.explode > 0 && playerOwned) this.boom(b.x, b.z, b.explode, b.dmg * 0.85, true);
         b.alive = false;
         continue;
@@ -1617,7 +1983,8 @@ export class Sim {
           if (!e.alive || b.hit.includes(i)) continue;
           if (Math.hypot(e.x - b.x, e.z - b.z) < e.r + b.r) {
             b.hit.push(i);
-            this.hurt(e, b.dmg, { weapon: b.weapon });
+            const sp = Math.hypot(b.vx, b.vz) || 1;
+            this.hurt(e, b.dmg, { weapon: b.weapon, nx: b.vx / sp, nz: b.vz / sp });
             if (b.explode > 0) this.boom(b.x, b.z, b.explode, b.dmg * 0.75, true);
             if (this.dogmas.includes("censer-storm") && b.weapon === "censer" && b.bounces === 0) {
               for (let k = 0; k < 3; k++) {
@@ -1654,33 +2021,27 @@ export class Sim {
           }
         }
       } else if (Math.hypot(this.x - b.x, this.z - b.z) < this.r + b.r) {
-        const dx = b.x - this.x;
-        const dz = b.z - this.z;
-        const inFront = dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw) > 0;
-        if (this.blocking && inFront) {
-          b.alive = false;
-          if (this.reflect || this.classId === "bulwark") {
-            this.launchBullet(this.bullets, this.bCursorNext(), {
-              x: this.x + Math.sin(this.yaw),
-              z: this.z + Math.cos(this.yaw),
-              vx: Math.sin(this.yaw) * 22,
-              vz: Math.cos(this.yaw) * 22,
-              r: 0.22,
-              dmg: b.dmg * this.dmgMul,
-              life: 0.8,
-              pierce: 1,
-              explode: 0,
-              homing: 0,
-              bounces: 0,
-              weapon: "reflect",
-              playerOwned: true,
-              big: false,
-            });
-          }
-          this.shake = Math.max(this.shake, 0.08);
-        } else {
-          this.takeHit(b.dmg, b.x, b.z);
-          b.alive = false;
+        const sp = Math.hypot(b.vx, b.vz) || 1;
+        const res = this.takeHit(b.dmg, b.x - (b.vx / sp) * 2, b.z - (b.vz / sp) * 2);
+        b.alive = false;
+        const reflect = res === "parry" || (res === "block" && (this.reflect || this.classId === "bulwark"));
+        if (reflect && (res === "parry" ? b.weapon === "spit" || this.reflect : true)) {
+          this.launchBullet(this.bullets, this.bCursorNext(), {
+            x: this.x + Math.sin(this.yaw),
+            z: this.z + Math.cos(this.yaw),
+            vx: Math.sin(this.yaw) * 24,
+            vz: Math.cos(this.yaw) * 24,
+            r: 0.22,
+            dmg: b.dmg * this.dmgMul,
+            life: 0.85,
+            pierce: 1,
+            explode: 0,
+            homing: 0,
+            bounces: 0,
+            weapon: "reflect",
+            playerOwned: true,
+            big: false,
+          });
         }
       }
     }
@@ -1699,7 +2060,17 @@ export class Sim {
       }
       if (d < this.r + 0.45) {
         g.alive = false;
-        this.grantXp(g.v);
+        if (g.rare) {
+          this.grantXp(Math.max(28, g.v * 4));
+          const pool = BOONS.filter((b) => (this.boons[b.id] ?? 0) < b.max);
+          const boon = pool[Math.floor(Math.random() * pool.length)];
+          if (boon) {
+            this.boons[boon.id] = (this.boons[boon.id] ?? 0) + 1;
+            this.recompute();
+            this.toast = boon.name;
+            this.toastT = 2.2;
+          }
+        } else this.grantXp(g.v);
       }
     }
   }
@@ -1726,33 +2097,51 @@ export class Sim {
   }
 
   private updateSpawns(dt: number): void {
-    const alive = this.aliveCount();
-    if (this.spawnQ.length > 0) {
-      this.spawnT -= dt;
-      const interval = Math.max(0.04, 0.14 - this.wave * 0.008);
-      if (this.spawnT <= 0 && alive < MAX_E - 1) {
-        this.spawnT = interval;
+    if (this.summary) return;
+    const cap = Math.min(200, MAX_E - 2);
+    let alive = this.aliveCount();
+    if (this.warnT > 0) {
+      this.warnT -= dt;
+      if (this.warnT > 0) return;
+    }
+    if (this.openBurst > 0) {
+      const n = Math.min(this.openBurst, this.spawnQ.length, Math.max(0, cap - alive));
+      for (let i = 0; i < n; i++) {
         const kind = this.spawnQ.shift();
         if (kind) this.spawnOne(kind);
       }
+      this.openBurst = 0;
+      this.groupT = 6 + Math.random() * 4;
+      this.trickleT = 0.55;
       return;
     }
-    if (alive === 0 && !this.offer) {
-      this.calmT += dt;
-      if (this.calmT > 2.4) {
-        this.calmT = 0;
-        const bonus = this.wave * 40;
-        this.score += bonus;
-        this.heal(this.maxHp * 0.1);
-        this.wave++;
-        this.queueWave(this.wave);
-        this.announce = waveTitle(this.wave);
-        this.announceT = 2.5;
-      } else if (this.announceT <= 0) {
-        this.announce = "The plaza holds";
-        this.announceT = 0.4;
+    alive = this.aliveCount();
+    this.trickleT -= dt;
+    if (this.trickleT <= 0 && this.spawnQ.length > 0 && alive < cap) {
+      this.trickleT = 0.55;
+      const kind = this.spawnQ.shift();
+      if (kind) this.spawnOne(kind);
+      alive++;
+    }
+    this.groupT -= dt;
+    if (this.groupT <= 0) {
+      this.groupT = 6 + Math.random() * 4;
+      const n = Math.min(6, this.spawnQ.length, Math.max(0, cap - alive));
+      for (let i = 0; i < n; i++) {
+        const kind = this.spawnQ.shift();
+        if (kind) this.spawnOne(kind);
       }
-    } else this.calmT = 0;
+    }
+    if (this.spawnQ.length === 0 && this.aliveCount() === 0 && !this.offer && this.gloryT <= 0 && this.slowMo <= 0 && this.countdown <= 0) {
+      this.summary = {
+        wave: this.wave,
+        kills: this.waveKills,
+        damage: Math.round(this.waveDamage),
+        score: this.score,
+        time: this.time,
+        bestCombo: this.bestCombo,
+      };
+    }
   }
 
   snap(): HudSnap {
@@ -1761,9 +2150,19 @@ export class Sim {
     let bossMax = 0;
     for (const e of this.enemies) {
       if (e.alive && e.boss) {
-        bossName = "Mawcolossus";
+        bossName = "THE HIVE TYRANT";
         bossHp = e.hp;
         bossMax = e.maxHp;
+      }
+    }
+    let glory = this.gloryT > 0;
+    if (!glory) {
+      for (const e of this.enemies) {
+        if (!e.alive || !e.glory) continue;
+        if (Math.hypot(e.x - this.x, e.z - this.z) - e.r * 0.35 <= 2.5) {
+          glory = true;
+          break;
+        }
       }
     }
     return {
@@ -1805,8 +2204,16 @@ export class Sim {
       bossName,
       bossHp,
       bossMax,
-      hint: this.time < 10,
+      hint: this.time < 12,
       running: this.running && !this.dead,
+      shield: this.shieldEnergy,
+      shieldLock: this.shieldLock > 0,
+      glory,
+      countdown: this.countdown,
+      summary: this.summary,
+      time: this.time,
+      damageTaken: this.damageTaken,
+      bestCombo: this.bestCombo,
     };
   }
 

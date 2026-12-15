@@ -215,6 +215,7 @@ interface Actor {
   corpseT: number;
   model: string;
   eyed: boolean;
+  lit: boolean;
 }
 
 interface InstSlot {
@@ -633,6 +634,7 @@ export class Roster {
   private deadLatch = false;
   private shootHold = 0;
   private walk = 0;
+  private timeScale = 1;
   private readonly muzzle = new Vector3(0, 1.3, 0.8);
   private ready = false;
 
@@ -728,6 +730,20 @@ export class Roster {
     this.play(actor, "death", false);
     this.boostEyes(actor, KIND_MODEL[d.kind].mul >= 4);
     this.corpses.push(actor);
+  }
+
+  setTimeScale(scale: number): void {
+    this.timeScale = scale;
+    if (this.marineGroup) {
+      const run = this.marineClip === "run" ? 1.05 : 1;
+      this.marineGroup.speedRatio = run * scale;
+    }
+  }
+
+  meshesNear(index: number): AbstractMesh[] {
+    const actor = this.assigned.get(index);
+    if (!actor) return [];
+    return actor.holder.getChildMeshes(false);
   }
 
   update(dt: number, sim: Sim, moving: boolean): void {
@@ -890,7 +906,7 @@ export class Roster {
     };
     holder.setEnabled(false);
     for (const m of holder.getChildMeshes(false)) m.isPickable = false;
-    return { holder, groups, clip: "", current: null, index: -1, corpse: false, corpseT: 0, model, eyed: false };
+    return { holder, groups, clip: "", current: null, index: -1, corpse: false, corpseT: 0, model, eyed: false, lit: false };
   }
 
   private applyMarine(): void {
@@ -917,9 +933,13 @@ export class Roster {
     const marine = this.marines.get(this.classId);
     const group = marine?.groups[key] ?? marine?.groups.idle ?? null;
     if (!group) return;
-    if (this.marineClip === key && group.isPlaying) return;
+    const rate = (key === "run" ? 1.05 : 1) * this.timeScale;
+    if (this.marineClip === key && group.isPlaying) {
+      group.speedRatio = rate;
+      return;
+    }
     this.marineGroup?.stop();
-    group.start(loop, key === "run" ? 1.05 : 1);
+    group.start(loop, rate);
     this.marineGroup = group;
     this.marineClip = key;
   }
@@ -1102,11 +1122,36 @@ export class Roster {
     }
   }
 
+  private paintFlash(actor: Actor, on: boolean): void {
+    if (actor.lit === on) return;
+    actor.lit = on;
+    for (const mesh of actor.holder.getChildMeshes(false)) {
+      const name = mesh.name.toLowerCase();
+      if (name.includes("eye")) continue;
+      const mat = mesh.material;
+      if (!(mat instanceof PBRMaterial)) continue;
+      const meta = (mesh.metadata ?? {}) as { flash?: PBRMaterial };
+      let flash = meta.flash;
+      if (!flash) {
+        flash = mat.clone(mat.name + "@hit") ?? mat;
+        mesh.metadata = { ...meta, flash };
+        mesh.material = flash;
+      }
+      flash.emissiveColor = on ? Color3.White() : Color3.Black();
+      flash.emissiveIntensity = on ? 1.35 : 0;
+    }
+  }
+
   private driveActor(actor: Actor, e: Sim["enemies"][number], sim: Sim): void {
     if (actor.corpse) return;
+    this.paintFlash(actor, e.flash > 0.02);
     const d = Math.hypot(sim.x - e.x, sim.z - e.z);
+    if (e.glory || e.stagger > 0 || ((e.kind === "carapace" || e.kind === "maw") && e.slamT > 0.05)) {
+      this.play(actor, actor.groups.hit ? "hit" : "idle", !actor.groups.hit);
+      return;
+    }
     let attack = false;
-    if (e.kind === "spitter") attack = e.atkCd > 1.05 && d < 16;
+    if (e.kind === "spitter") attack = e.atkCd > 2.75 && d < 16;
     else if (e.kind === "reaver") attack = e.chargeT > 0;
     else if (e.kind === "maw") attack = e.atkCd > 2.15;
     else attack = d < e.r + 1.5;
@@ -1118,10 +1163,14 @@ export class Roster {
   private play(actor: Actor, key: ClipKey, loop: boolean): void {
     const group = actor.groups[key] ?? actor.groups.run ?? actor.groups.idle ?? null;
     if (!group) return;
-    const resolved = actor.groups[key] ? key : actor.groups.run ? "run" : "idle";
-    if (actor.clip === resolved && group.isPlaying) return;
+    const resolved: ClipKey = actor.groups[key] ? key : actor.groups.run ? "run" : "idle";
+    const rate = (resolved === "run" ? 1.1 : 1) * this.timeScale;
+    if (actor.clip === resolved && group.isPlaying) {
+      group.speedRatio = rate;
+      return;
+    }
     actor.current?.stop();
-    group.start(loop, resolved === "run" ? 1.1 : 1);
+    group.start(loop, rate);
     actor.current = group;
     actor.clip = resolved;
   }

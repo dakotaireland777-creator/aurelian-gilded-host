@@ -83,7 +83,7 @@ export const CLASSES: ClassDef[] = [
     epithet: "The wall that prays",
     blurb: "Shield forward, standard planted. The line does not break.",
     unlock: 0,
-    hp: 160,
+    hp: 300,
     speed: 6.35,
     armor: 8,
     shield: 0.72,
@@ -107,8 +107,8 @@ export const CLASSES: ClassDef[] = [
     name: "Assault",
     epithet: "A hymn with teeth",
     blurb: "Close the distance. Unmake whatever still moves.",
-    unlock: 40,
-    hp: 104,
+    unlock: 1500,
+    hp: 240,
     speed: 8.15,
     armor: 2,
     shield: 0.42,
@@ -132,8 +132,8 @@ export const CLASSES: ClassDef[] = [
     name: "Heavy",
     epithet: "The anvil walks",
     blurb: "What the cannon does not end, the maul explains.",
-    unlock: 90,
-    hp: 210,
+    unlock: 4,
+    hp: 360,
     speed: 5.05,
     armor: 12,
     shield: 0.55,
@@ -157,8 +157,8 @@ export const CLASSES: ClassDef[] = [
     name: "Sniper",
     epithet: "Silence is a sacrament",
     blurb: "One shot, then the choir of the dead.",
-    unlock: 160,
-    hp: 86,
+    unlock: 6,
+    hp: 210,
     speed: 7.35,
     armor: 1,
     shield: 0.34,
@@ -181,6 +181,13 @@ export const CLASSES: ClassDef[] = [
 
 export function classById(id: ClassId): ClassDef {
   return CLASSES.find((c) => c.id === id) ?? CLASSES[0]!;
+}
+
+export function lockText(id: ClassId): string {
+  if (id === "assault") return "2 runs or 1500 marks";
+  if (id === "heavy") return "4 runs";
+  if (id === "sniper") return "6 runs";
+  return "";
 }
 
 export interface WeaponDef {
@@ -334,12 +341,12 @@ export interface EnemyDef {
 export const ENEMIES: Record<EnemyKind, EnemyDef> = {
   broodling: { kind: "broodling", name: "Broodling", hp: 8, speed: 6.1, damage: 5, radius: 0.34, score: 6, xp: 2 },
   skitter: { kind: "skitter", name: "Skitter", hp: 18, speed: 4.7, damage: 8, radius: 0.48, score: 12, xp: 3 },
-  carapace: { kind: "carapace", name: "Carapace", hp: 58, speed: 3.15, damage: 14, radius: 1.15, score: 24, xp: 6 },
+  carapace: { kind: "carapace", name: "Carapace", hp: 600, speed: 2.05, damage: 18, radius: 1.15, score: 24, xp: 6 },
   spitter: { kind: "spitter", name: "Spitter", hp: 28, speed: 3.35, damage: 11, radius: 0.5, score: 18, xp: 5 },
   burster: { kind: "burster", name: "Burster", hp: 24, speed: 5.35, damage: 26, radius: 0.52, score: 16, xp: 5 },
   reaver: { kind: "reaver", name: "Reaver", hp: 74, speed: 4.2, damage: 16, radius: 0.95, score: 42, xp: 9 },
   priest: { kind: "priest", name: "Brood-Priest", hp: 96, speed: 2.55, damage: 10, radius: 0.85, score: 55, xp: 12 },
-  maw: { kind: "maw", name: "Mawcolossus", hp: 980, speed: 2.15, damage: 22, radius: 3.2, score: 480, xp: 40, boss: true },
+  maw: { kind: "maw", name: "THE HIVE TYRANT", hp: 6000, speed: 2.4, damage: 28, radius: 3.2, score: 480, xp: 40, boss: true },
 };
 
 export const ARENA_R = 30;

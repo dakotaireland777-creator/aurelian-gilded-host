@@ -261,10 +261,19 @@ export class Atmosphere {
     this.flashLight.intensity = 18;
   }
 
-  splatter(x: number, z: number, big: boolean): void {
+  splatter(x: number, z: number, big: boolean, ox = 0, oz = 0): void {
     const y = 0.7 + Math.random() * 0.4;
     this.tmp.set(x, y, z);
     const n = big ? 26 : 9;
+    const mag = Math.hypot(ox, oz);
+    const nx = mag > 0.05 ? ox / mag : 0;
+    const nz = mag > 0.05 ? oz / mag : 0;
+    if (mag > 0.05) {
+      this.bloodA.direction1.set(nx * 3.2 - 0.4, 1.1, nz * 3.2 - 0.4);
+      this.bloodA.direction2.set(nx * 6.2 + 0.4, 2.6, nz * 6.2 + 0.4);
+      this.bloodB.direction1.set(nx * 2.4, 0.6, nz * 2.4);
+      this.bloodB.direction2.set(nx * 5, 2.1, nz * 5);
+    }
     this.bloodA.emitter = this.tmp.clone();
     this.bloodB.emitter = this.tmp.clone();
     this.bloodSmoke.emitter = this.tmp.clone();
@@ -272,16 +281,17 @@ export class Atmosphere {
     this.bloodB.manualEmitCount = Math.floor(n * 0.7);
     this.bloodSmoke.manualEmitCount = big ? 8 : 2;
     const gibs = big ? 8 : 3;
+    const base = mag > 0.05 ? Math.atan2(nx, nz) : 0;
     for (let i = 0; i < gibs; i++) {
       const g = this.takeGib();
       if (!g) break;
-      const ang = Math.random() * Math.PI * 2;
+      const ang = mag > 0.05 ? base + (Math.random() - 0.5) * 1.1 : Math.random() * Math.PI * 2;
       const sp = 2.2 + Math.random() * (big ? 6.5 : 3.5);
       g.life = 1;
       g.settled = false;
       g.age = 0;
-      g.vx = Math.cos(ang) * sp;
-      g.vz = Math.sin(ang) * sp;
+      g.vx = Math.sin(ang) * sp;
+      g.vz = Math.cos(ang) * sp;
       g.vy = 2.8 + Math.random() * (big ? 5.5 : 3.2);
       g.spin = Math.random() * 10;
       g.mesh.position.set(x, 0.45 + Math.random() * 0.4, z);
